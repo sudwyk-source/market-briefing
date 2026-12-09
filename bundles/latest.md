@@ -1,7 +1,7 @@
 # 브리핑 수집 번들 — 22시 회차
-생성: 2026-12-09 08:55 KST
+생성: 2026-12-09 09:20 KST
 미국 거래일: 2026-12-08 (개장)
-기본 구간: 12-09 05:30 ~ 12-09 08:55  (3.4시간)
+기본 구간: 12-09 05:30 ~ 12-09 09:20  (3.8시간)
 확장 구간: 12-08 11:30 ~ 12-09 05:30 (직전 회차 보충용)
 
 
@@ -9,7 +9,7 @@
 
 
 ### bornlupin — 해외 리서치·증권사 리포트 (미국 중심, 최우선)
-구간 내 6건 / 확장 구간 13건 (페이지에서 파싱한 총 게시물 20건)
+구간 내 7건 / 확장 구간 13건 (페이지에서 파싱한 총 게시물 39건)
 
 **[12-09 08:15]**
 다리오 아모데이(Dario Amodei) – 앤트로픽 CEO
@@ -127,6 +127,26 @@ https://news.einfomax.co.kr/news/articleView.html?idxno=4448659
 "고 말했다.
 https://www.yna.co.kr/view/AKR20261208171000002?utm
 [링크] 연합뉴스 / 양자컴퓨터 보안 위협에 은행권도 비상…양자내성암호 도입 준비 | 연합뉴스 / (서울=연합뉴스) 한지훈 채새롬 이도흔 기자 = 인공지능(AI)을 활용한 사이버 공격이 고도화하고 양자컴퓨터 발전에 따른 기존 암호체계의 보안 ...
+
+**[12-09 09:19]**
+OpenAI, AI 기반 심각한 보안 취약점 공동 대응 확대
+1. Codex·Daybreak, 마이크로소프트 심각한 취약점 발견
+Searchlight Cyber 연구팀이 Codex와 OpenAI의 Daybreak 모델을 활용해 Windows .NET의 심각한 취약점(NemesIIS)을 발견.
+Exchange Server에서는 로그인 없이 원격 코드 실행(RCE)이 가능했으며, SharePoint Server에서도 일정 권한을 가진 계정을 통해 공격 가능.
+OpenAI는 마이크로소프트 및 미국 사이버보안·인프라보안국(CISA)에 관련 내용을 전달하고, Codex를 활용해 임시 보호 조치를 개발.
+마이크로소프트는 보안 업데이트를 발표했으며, 취약점의 영향 범위는 Exchange와 SharePoint를 넘어서는 것으로 확인.
+2. AI 발전으로 사이버보안 대응 시간 급격히 단축
+AI를 활용해 수십 년간 발견되지 않았던 소프트웨어 취약점을 찾아내는 사례가 증가할 전망.
+공격자 역시 강력한 AI를 활용할 수 있게 되면서 보안팀이 선제적으로 대응할 수 있는 시간이 줄어들고 있음.
+지난 10월에도 AI를 활용해 PHP의 심각한 취약점을 발견했으며, OpenAI는 Wiz, Cloudflare 등과 공동 대응을 진행.
+3. OpenAI, 사이버보안 기업에 Daybreak 접근 권한 확대
+보안 연구자, 사이버보안 기업, 오픈소스 유지보수 담당자, 핵심 인프라 보호 기관을 대상으로 Daybreak 접근 권한 확대.
+취약점 탐지뿐만 아니라 영향 범위 분석, 보안 패치 개발 및 테스트, 고객 보호 조치까지 AI 활용 확대.
+상용 소프트웨어 및 보안 서비스 제공업체와 협력을 강화해 신속한 보안 패치 배포 추진.
+4. OpenAI가 강조하는 핵심 목표
+AI 모델의 발전을 평가하는 가장 중요한 지표 중 하나는 보안 취약점 발견부터 실제 시스템에 보안 패치를 적용하기까지의 시간을 얼마나 단축할 수 있느냐가 될 것.
+https://openai.com/index/vulnerability-response-with-ai/
+[링크] OpenAI / Scaling a coordinated response to critical vulnerabilities / Learn how OpenAI uses Codex to coordinate vulnerability response, assess risks across software products, and test defenses before patches are available.
 
 
 <확장 구간 — 직전 회차에서 빠졌을 수 있음>
@@ -3391,14 +3411,14 @@ images/ 에 12장 저장. 가장 최근 것이 섹터 맵일 가능성이 높다
   "미국거래일": "2026-12-08",
   "사유": "정상 거래일",
   "브리핑": true,
-  "구간시간": 3.4
+  "구간시간": 3.8
  },
  {
   "source": "tg/bornlupin",
   "status": "ok",
-  "in_window": 6,
+  "in_window": 7,
   "in_lookback": 13,
-  "parsed": 20
+  "parsed": 39
  },
  {
   "source": "images/insidertracking",
