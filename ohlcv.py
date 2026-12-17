@@ -24,7 +24,6 @@ WATCH = [
     ("QQQM",      "QQQM",   "QQQM",       "USD", "지수"),
     ("SOXX",      "SOXX",   "SOXX",       "USD", "지수"),
     ("SPY",       "SPY",    "SPY",        "USD", "지수"),       # 상대강도 기준
-    ("SGOV",      "SGOV",   "SGOV",       "USD", "현금 · 금"),
     ("GLD",       "GLD",    "GLD",        "USD", "현금 · 금"),
     ("TQQQ",      "TQQQ",   "TQQQ",       "USD", "레버리지"),
     ("SOXL",      "SOXL",   "SOXL",       "USD", "레버리지"),
@@ -42,6 +41,7 @@ WATCH = [
     ("AAPL",      "AAPL",   "애플",        "USD", "빅테크 · SW"),
     ("ORCL",      "ORCL",   "오라클",      "USD", "빅테크 · SW"),
     ("PLTR",      "PLTR",   "팔란티어",     "USD", "빅테크 · SW"),
+    ("ANT",       "ANT",    "엔트로픽",     "USD", "빅테크 · SW"),
     ("ANET",      "ANET",   "아리스타",     "USD", "네트워크 · 광통신"),
     ("LITE",      "LITE",   "루멘텀",      "USD", "네트워크 · 광통신"),
     ("COHR",      "COHR",   "코히런트",     "USD", "네트워크 · 광통신"),
@@ -102,7 +102,7 @@ def ohlcv_yahoo(sym):
             continue                      # 거래 정지일 등 빈 칸은 버린다
         d = dt.datetime.fromtimestamp(t, dt.timezone.utc).strftime("%Y-%m-%d")
         rows.append((d, r2(h), r2(l), r2(c), int(v or 0)))
-    if len(rows) < 60:
+    if len(rows) < 15:
         raise RuntimeError(f"too few rows: {len(rows)}")
     return rows
 
@@ -111,7 +111,7 @@ def ohlcv_stooq(sym):
     s = sym.lower().replace("^", "").replace("-", ".")
     r = get(f"https://stooq.com/q/d/l/?s={s}.us&i=d")
     lines = [l for l in r.text.strip().split("\n") if l and l[0].isdigit()]
-    if len(lines) < 60:
+    if len(lines) < 15:
         raise RuntimeError("stooq empty")
     rows = []
     for l in lines:
