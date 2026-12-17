@@ -10,6 +10,7 @@ collect.py 의 시세 수집과 같은 출처(야후 차트 API, 실패 시 stoo
 예약 작업이 이 파일을 받아 스캐너의 저장소로 옮긴다.
 """
 import json, os, sys, time, datetime as dt
+from zoneinfo import ZoneInfo
 import requests
 
 UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -125,6 +126,26 @@ def ohlcv_stooq(sym):
     return rows
 
 
+def drop_partial(rows, ccy):
+    """장이 아직 안 끝난 당일 봉은 버린다.
+
+    야후는 장중에도 그날 봉을 내주는데, 종가도 거래량도 미완성이다.
+    그걸 그대로 쓰면 돌파 판정과 거래량 배수가 어긋난다.
+    """
+    if not rows:
+        return rows
+    if ccy == "KRW":
+        tz, close_h, close_m = ZoneInfo("Asia/Seoul"), 15, 30
+    else:
+        tz, close_h, close_m = ZoneInfo("America/New_York"), 16, 0
+    now = dt.datetime.now(tz)
+    today = now.strftime("%Y-%m-%d")
+    done = (now.hour, now.minute) >= (close_h, close_m + 5)
+    if rows[-1][0] == today and not done:
+        return rows[:-1]
+    return rows
+
+
 def fetch(sym):
     last = None
     for fn in (ohlcv_yahoo, ohlcv_stooq):
@@ -143,6 +164,7 @@ def main():
     for sym, doc_id, name, ccy, sector in watchlist():
         try:
             rows, src = fetch(sym)
+            rows = drop_partial(rows, ccy)
             out["tickers"][doc_id] = {
                 "sym": sym, "name": name, "ccy": ccy, "sector": sector,
                 "src": src.replace("ohlcv_", ""),
