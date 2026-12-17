@@ -17,45 +17,46 @@ UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.3
 KEEP = 400          # 남길 거래일 수
 BENCH = "SPY"       # 상대강도 기준
 
-# (야후 심볼, 문서 id, 표시 이름, 통화)
+# (야후 심볼, 문서 id, 표시 이름, 통화, 섹터)
 # 한국 종목은 .KS 를 붙여야 야후가 알아듣고, 가격이 원화로 나온다.
 WATCH = [
-    ("SPYM",      "SPYM",   "SPYM",       "USD"),
-    ("QQQM",      "QQQM",   "QQQM",       "USD"),
-    ("SGOV",      "SGOV",   "SGOV",       "USD"),
-    ("GLD",       "GLD",    "GLD",        "USD"),
-    ("SOXX",      "SOXX",   "SOXX",       "USD"),
-    ("GOOG",      "GOOG",   "알파벳",      "USD"),
-    ("AMZN",      "AMZN",   "아마존",      "USD"),
-    ("MSFT",      "MSFT",   "마이크로소프트", "USD"),
-    ("NVDA",      "NVDA",   "엔비디아",     "USD"),
-    ("AAPL",      "AAPL",   "애플",        "USD"),
-    ("ORCL",      "ORCL",   "오라클",      "USD"),
-    ("TSLA",      "TSLA",   "테슬라",      "USD"),
-    ("PLTR",      "PLTR",   "팔란티어",     "USD"),
-    ("HOOD",      "HOOD",   "로빈후드",     "USD"),
-    ("TSM",       "TSM",    "TSMC",       "USD"),
-    ("AVGO",      "AVGO",   "브로드컴",     "USD"),
-    ("MU",        "MU",     "마이크론",     "USD"),
-    ("SNDK",      "SNDK",   "샌디스크",     "USD"),
-    ("000660.KS", "000660", "SK하이닉스",   "KRW"),
-    ("005930.KS", "005930", "삼성전자",     "KRW"),
-    ("ANET",      "ANET",   "아리스타",     "USD"),
-    ("MRVL",      "MRVL",   "마벨",        "USD"),
-    ("LITE",      "LITE",   "루멘텀",      "USD"),
-    ("COHR",      "COHR",   "코히런트",     "USD"),
-    ("AAOI",      "AAOI",   "AAOI",       "USD"),
-    ("BE",        "BE",     "블룸에너지",   "USD"),
-    ("GEV",       "GEV",    "GE버노바",    "USD"),
-    ("ETN",       "ETN",    "이튼",        "USD"),
-    ("OKLO",      "OKLO",   "오클로",      "USD"),
-    ("SPCX",      "SPCX",   "SPCX",       "USD"),
-    ("ASTS",      "ASTS",   "AST스페이스모바일", "USD"),
-    ("RKLB",      "RKLB",   "로켓랩",      "USD"),
-    ("TQQQ",      "TQQQ",   "TQQQ",       "USD"),
-    ("SOXL",      "SOXL",   "SOXL",       "USD"),
-    ("LLY",       "LLY",    "일라이 릴리",  "USD"),
-    ("SPY",       "SPY",    "SPY",        "USD"),   # 상대강도 기준
+    ("SPYM",      "SPYM",   "SPYM",       "USD", "지수"),
+    ("QQQM",      "QQQM",   "QQQM",       "USD", "지수"),
+    ("SOXX",      "SOXX",   "SOXX",       "USD", "지수"),
+    ("SPY",       "SPY",    "SPY",        "USD", "지수"),       # 상대강도 기준
+    ("SGOV",      "SGOV",   "SGOV",       "USD", "현금 · 금"),
+    ("GLD",       "GLD",    "GLD",        "USD", "현금 · 금"),
+    ("TQQQ",      "TQQQ",   "TQQQ",       "USD", "레버리지"),
+    ("SOXL",      "SOXL",   "SOXL",       "USD", "레버리지"),
+    ("NVDA",      "NVDA",   "엔비디아",     "USD", "반도체"),
+    ("AVGO",      "AVGO",   "브로드컴",     "USD", "반도체"),
+    ("MU",        "MU",     "마이크론",     "USD", "반도체"),
+    ("SNDK",      "SNDK",   "샌디스크",     "USD", "반도체"),
+    ("TSM",       "TSM",    "TSMC",       "USD", "반도체"),
+    ("MRVL",      "MRVL",   "마벨",        "USD", "반도체"),
+    ("000660.KS", "000660", "SK하이닉스",   "KRW", "반도체"),
+    ("005930.KS", "005930", "삼성전자",     "KRW", "반도체"),
+    ("MSFT",      "MSFT",   "마이크로소프트", "USD", "빅테크 · SW"),
+    ("GOOG",      "GOOG",   "알파벳",      "USD", "빅테크 · SW"),
+    ("AMZN",      "AMZN",   "아마존",      "USD", "빅테크 · SW"),
+    ("AAPL",      "AAPL",   "애플",        "USD", "빅테크 · SW"),
+    ("ORCL",      "ORCL",   "오라클",      "USD", "빅테크 · SW"),
+    ("PLTR",      "PLTR",   "팔란티어",     "USD", "빅테크 · SW"),
+    ("ANET",      "ANET",   "아리스타",     "USD", "네트워크 · 광통신"),
+    ("LITE",      "LITE",   "루멘텀",      "USD", "네트워크 · 광통신"),
+    ("COHR",      "COHR",   "코히런트",     "USD", "네트워크 · 광통신"),
+    ("AAOI",      "AAOI",   "AAOI",       "USD", "네트워크 · 광통신"),
+    ("BE",        "BE",     "블룸에너지",   "USD", "전력 · 원자력"),
+    ("GEV",       "GEV",    "GE버노바",    "USD", "전력 · 원자력"),
+    ("ETN",       "ETN",    "이튼",        "USD", "전력 · 원자력"),
+    ("OKLO",      "OKLO",   "오클로",      "USD", "전력 · 원자력"),
+    ("SPCX",      "SPCX",   "스페이스X",    "USD", "우주"),
+    ("ASTS",      "ASTS",   "AST스페이스모바일", "USD", "우주"),
+    ("RKLB",      "RKLB",   "로켓랩",      "USD", "우주"),
+    ("HOOD",      "HOOD",   "로빈후드",     "USD", "금융"),
+    ("TSLA",      "TSLA",   "테슬라",      "USD", "자동차"),
+    ("LLY",       "LLY",    "일라이 릴리",  "USD", "방어주"),
+    ("KO",        "KO",     "코카콜라",     "USD", "방어주"),
 ]
 
 
@@ -64,10 +65,10 @@ def watchlist():
     (미국 종목만, 표시 이름 없이). 비어 있으면 위 WATCH 를 쓴다."""
     env = os.environ.get("WATCHLIST", "").strip()
     if env:
-        wl = [(t.strip().upper(), t.strip().upper(), t.strip().upper(), "USD")
+        wl = [(t.strip().upper(), t.strip().upper(), t.strip().upper(), "USD", "")
               for t in env.split(",") if t.strip()]
         if BENCH not in [w[1] for w in wl]:
-            wl.append((BENCH, BENCH, BENCH, "USD"))
+            wl.append((BENCH, BENCH, BENCH, "USD", "지수"))
         return wl
     return list(WATCH)
 
@@ -139,11 +140,11 @@ def fetch(sym):
 def main():
     out = {"generated": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
            "keep": KEEP, "bench": BENCH, "tickers": {}, "failed": []}
-    for sym, doc_id, name, ccy in watchlist():
+    for sym, doc_id, name, ccy, sector in watchlist():
         try:
             rows, src = fetch(sym)
             out["tickers"][doc_id] = {
-                "sym": sym, "name": name, "ccy": ccy,
+                "sym": sym, "name": name, "ccy": ccy, "sector": sector,
                 "src": src.replace("ohlcv_", ""),
                 "d": [r[0] for r in rows],
                 "h": [r[1] for r in rows],
@@ -151,7 +152,7 @@ def main():
                 "c": [r[3] for r in rows],
                 "v": [r[4] for r in rows],
             }
-            print(f"ok   {doc_id:8s} {len(rows):4d}d  {rows[-1][0]}  {ccy}  {src}")
+            print(f"ok   {doc_id:8s} {len(rows):4d}d  {rows[-1][0]}  {ccy}  {sector}  {src}")
         except Exception as e:
             out["failed"].append(doc_id)
             print(f"FAIL {doc_id:8s} {e}", file=sys.stderr)
