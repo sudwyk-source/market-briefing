@@ -10,9 +10,9 @@
 
 이 구간의 글은 버려지지 않는다. 휴장이 끝나는 회차의 구간이 여기까지 자동으로 넓어진다.
 
-생성: 2026-12-20 08:31 KST
+생성: 2026-12-20 08:36 KST
 미국 거래일: 2026-12-19 (휴장(토요일))
-기본 구간: 12-19 09:58 ~ 12-20 08:31  (22.6시간)
+기본 구간: 12-19 09:58 ~ 12-20 08:36  (22.6시간)
 확장 구간: 12-18 15:58 ~ 12-19 09:58 (직전 회차 보충용)
 
 
@@ -689,6 +689,7 @@ X에서 BofA Bull & Bear Indicator 검색하고 Latest(최신) 포스트 검색�
 ━━━━━━━━━━━━━━
 작성자: 미국 주식 인사이더
 t.me/insidertracking
+[링크] Telegram / 미국 주식 인사이더 🇺🇸 (US Stocks Insider) / US Equities, Crypto, Global politics and Breaking News 미국 주식, 크립토, 속보, 국제 정치, 전쟁 소식 매수, 매도 추천이 아니며, 모든 게시물의 내용은 법적 증거로 사용될 수 없습니다. 매매에 따른 손실은 거래 당사자의 책임입니다 (Not a financial advice) https://t.me/insidertracking/19912 📧 insidertrading500@gmail.com
 
 **[12-19 20:31]**
 미국 S&P 500 주간 상승·하락 상위 종목
@@ -895,6 +896,7 @@ https://t.me/insidertracking
 ━━━━━━━━━━━━━━
 작성자: 미국 주식 인사이더
 t.me/insidertracking
+[링크] Telegram / 미국 주식 인사이더 🇺🇸 (US Stocks Insider) / US Equities, Crypto, Global politics and Breaking News 미국 주식, 크립토, 속보, 국제 정치, 전쟁 소식 매수, 매도 추천이 아니며, 모든 게시물의 내용은 법적 증거로 사용될 수 없습니다. 매매에 따른 손실은 거래 당사자의 책임입니다 (Not a financial advice) https://t.me/insidertracking/19912 📧 insidertrading500@gmail.com
 
 **[12-20 08:28]**
 트럼프 발언 및 미국 정치 관련 정리 - 2026년 12월 20일
@@ -1149,6 +1151,7 @@ $300대의 스크린 없는 휴대용 AI 단말기를 구상 중. 당초 2026년
 ━━━━━━━━━━━━━━
 작성자: 미국 주식 인사이더
 t.me/insidertracking
+[링크] Telegram / 미국 주식 인사이더 🇺🇸 (US Stocks Insider) / US Equities, Crypto, Global politics and Breaking News 미국 주식, 크립토, 속보, 국제 정치, 전쟁 소식 매수, 매도 추천이 아니며, 모든 게시물의 내용은 법적 증거로 사용될 수 없습니다. 매매에 따른 손실은 거래 당사자의 책임입니다 (Not a financial advice) https://t.me/insidertracking/19912 📧 insidertrading500@gmail.com
 
 **[12-18 20:55]**
 미국 기업 섹터별 소식 정리 (실적 제외)
@@ -1173,6 +1176,7 @@ t.me/insidertracking
 ━━━━━━━━━━━━━━
 작성자: 미국 주식 인사이더
 t.me/insidertracking
+[링크] Telegram / 미국 주식 인사이더 🇺🇸 (US Stocks Insider) / US Equities, Crypto, Global politics and Breaking News 미국 주식, 크립토, 속보, 국제 정치, 전쟁 소식 매수, 매도 추천이 아니며, 모든 게시물의 내용은 법적 증거로 사용될 수 없습니다. 매매에 따른 손실은 거래 당사자의 책임입니다 (Not a financial advice) https://t.me/insidertracking/19912 📧 insidertrading500@gmail.com
 
 **[12-18 20:56]**
 애널리스트 평가 정리
@@ -1253,6 +1257,7 @@ AI가 구글 검색 사업을 위협할 것이라는 우려가 과도하다고 �
 ━━━━━━━━━━━━━━
 작성자: 미국 주식 인사이더
 t.me/insidertracking
+[링크] Telegram / 미국 주식 인사이더 🇺🇸 (US Stocks Insider) / US Equities, Crypto, Global politics and Breaking News 미국 주식, 크립토, 속보, 국제 정치, 전쟁 소식 매수, 매도 추천이 아니며, 모든 게시물의 내용은 법적 증거로 사용될 수 없습니다. 매매에 따른 손실은 거래 당사자의 책임입니다 (Not a financial advice) https://t.me/insidertracking/19912 📧 insidertrading500@gmail.com
 
 **[12-18 20:56]**
 https://t.me/boost/insidertracking
@@ -1323,6 +1328,7 @@ https://t.me/boost/insidertracking
 ━━━━━━━━━━━━━━
 작성자: 미국 주식 인사이더
 t.me/insidertracking
+[링크] Telegram / 미국 주식 인사이더 🇺🇸 (US Stocks Insider) / US Equities, Crypto, Global politics and Breaking News 미국 주식, 크립토, 속보, 국제 정치, 전쟁 소식 매수, 매도 추천이 아니며, 모든 게시물의 내용은 법적 증거로 사용될 수 없습니다. 매매에 따른 손실은 거래 당사자의 책임입니다 (Not a financial advice) https://t.me/insidertracking/19912 📧 insidertrading500@gmail.com
 
 **[12-19 06:59]**
 트럼프 발언 및 미국 정치 관련 정리 - 2026년 12월 19일
@@ -1484,6 +1490,7 @@ t.me/insidertracking
 · 미국과 유럽이 우크라이나 지원에 있어 단결하기를 희망한다고 강조
 작성자: 미국 주식 인사이더
 https://t.me/insidertracking
+[링크] Telegram / 미국 주식 인사이더 🇺🇸 (US Stocks Insider) / US Equities, Crypto, Global politics and Breaking News 미국 주식, 크립토, 속보, 국제 정치, 전쟁 소식 매수, 매도 추천이 아니며, 모든 게시물의 내용은 법적 증거로 사용될 수 없습니다. 매매에 따른 손실은 거래 당사자의 책임입니다 (Not a financial advice) https://t.me/insidertracking/19912 📧 insidertrading500@gmail.com
 
 **[12-19 07:01]**
 2026년 12월 19일 미장 마감
@@ -1616,6 +1623,7 @@ https://t.me/insidertracking
 ━━━━━━━━━━━━━━
 작성자: 미국 주식 인사이더
 t.me/insidertracking
+[링크] Telegram / 미국 주식 인사이더 🇺🇸 (US Stocks Insider) / US Equities, Crypto, Global politics and Breaking News 미국 주식, 크립토, 속보, 국제 정치, 전쟁 소식 매수, 매도 추천이 아니며, 모든 게시물의 내용은 법적 증거로 사용될 수 없습니다. 매매에 따른 손실은 거래 당사자의 책임입니다 (Not a financial advice) https://t.me/insidertracking/19912 📧 insidertrading500@gmail.com
 
 **[12-19 07:07]**
 미국 증시 주요 애널리스트 평가
@@ -1729,6 +1737,7 @@ TD 코웬 | Buy 유지
 ━━━━━━━━━━━━━━
 작성자: 미국 주식 인사이더
 t.me/insidertracking
+[링크] Telegram / 미국 주식 인사이더 🇺🇸 (US Stocks Insider) / US Equities, Crypto, Global politics and Breaking News 미국 주식, 크립토, 속보, 국제 정치, 전쟁 소식 매수, 매도 추천이 아니며, 모든 게시물의 내용은 법적 증거로 사용될 수 없습니다. 매매에 따른 손실은 거래 당사자의 책임입니다 (Not a financial advice) https://t.me/insidertracking/19912 📧 insidertrading500@gmail.com
 
 **[12-19 07:08]**
 52주 신고가 (시총 $1B 이상)
@@ -1820,6 +1829,7 @@ t.me/insidertracking
 ━━━━━━━━━━━━━━
 작성자: 미국 주식 인사이더
 https://t.me/insidertracking
+[링크] Telegram / 미국 주식 인사이더 🇺🇸 (US Stocks Insider) / US Equities, Crypto, Global politics and Breaking News 미국 주식, 크립토, 속보, 국제 정치, 전쟁 소식 매수, 매도 추천이 아니며, 모든 게시물의 내용은 법적 증거로 사용될 수 없습니다. 매매에 따른 손실은 거래 당사자의 책임입니다 (Not a financial advice) https://t.me/insidertracking/19912 📧 insidertrading500@gmail.com
 
 **[12-19 07:09]**
 🟢
