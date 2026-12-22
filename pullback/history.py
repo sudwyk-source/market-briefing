@@ -118,6 +118,22 @@ def ecb():
     return out
 
 
+def unlag(d, c):
+    """야후 환율 봉은 날짜보다 하루 앞선 값을 담고 있어, 다음 봉의 값을 그날 값으로 옮긴다.
+    유럽중앙은행 환율과 대조해 확인했고, 연도별 근거를 index.json 의 ecb.byYear 에 남긴다.
+    그대로 쓰면 그날 매매에 전날 환율이 적용된다."""
+    return d[:-1], c[1:]
+
+
+def gap_by_year(series, ref):
+    """연도별 평균 차이(%). series 는 {날짜: 값}."""
+    y = {}
+    for d, c in series.items():
+        if d in ref:
+            y.setdefault(d[:4], []).append(abs(c / ref[d] - 1) * 100)
+    return {k: round(sum(v) / len(v), 3) for k, v in y.items()}
+
+
 def main():
     os.makedirs(OUT, exist_ok=True)
     now = dt.datetime.now(dt.timezone.utc)
@@ -162,18 +178,22 @@ def main():
         rows, _, _, empty = parse(yahoo("KRW=X"))
         today = now.astimezone(ZoneInfo("Europe/London")).strftime("%Y-%m-%d")
         rows = [r for r in rows if r[0] < today]            # 진행 중인 날은 버린다
-        fx = {"d": [r[0] for r in rows], "c": [r[4] for r in rows]}
+        raw = {r[0]: r[4] for r in rows}
+        fd, fc = unlag(list(raw), list(raw.values()))
+        fx = {"d": fd, "c": fc}
         write(os.path.join(OUT, "USDKRW.json"),
               {"id": "USDKRW", "sym": "KRW=X", "src": "yahoo", **fx})
-        index["fx"] = {"from": fx["d"][0], "to": fx["d"][-1], "n": len(rows),
+        index["fx"] = {"from": fx["d"][0], "to": fx["d"][-1], "n": len(fd),
                        "empty": empty}
-        print(f"ok   USDKRW  {len(rows):5d}  {fx['d'][0]} ~ {fx['d'][-1]}")
+        print(f"ok   USDKRW  {len(fd):5d}  {fx['d'][0]} ~ {fx['d'][-1]}")
         try:
             f = ecb()
             both = [(d, c, f[d]) for d, c in zip(fx["d"], fx["c"]) if d in f]
             index["fx"]["ecb"] = {
                 "n": len(both),
                 "avgGapPct": round(sum(abs(c / g - 1) for _, c, g in both) / len(both) * 100, 3),
+                "byYear": {"before": gap_by_year(raw, f),
+                           "after": gap_by_year(dict(zip(fd, fc)), f)},
                 "wide": [[d, c, round(g, 2)] for d, c, g in both if abs(c / g - 1) > FX_GAP]}
         except Exception as e:
             index["fx"]["ecb"] = f"대조 실패: {type(e).__name__} {str(e)[:120]}"
