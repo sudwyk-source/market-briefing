@@ -7,6 +7,7 @@ data/ohlcv.json 은 다른 도구가 읽으므로 건드리지 않는다.
 - o, h, l, c : 액면분할만 반영한 가격. 실제 체결 계산에 쓴다.
 - a          : 분할과 배당을 모두 반영한 종가(야후 adjclose). 배당 포함 수익 계산에 쓴다.
 - div, split : 날짜별 배당금과 분할 비율.
+- pay        : 배당락일별 실제 지급일. 못 구한 날짜는 비워 두고 index.json 의 noPay 에 적는다.
 두 기준을 섞지 않도록, 야후에서 못 받은 종목은 다른 출처로 채우지 않고
 실패로 남긴다. 이전에 받은 파일이 있으면 그대로 둔다.
 
@@ -17,7 +18,7 @@ from zoneinfo import ZoneInfo
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
-from ohlcv import WATCH, drop_partial, get  # noqa: E402
+from ohlcv import UA, WATCH, drop_partial, get  # noqa: E402
 
 START = "2015-01-01"
 OUT = os.path.join(ROOT, "data", "history")
@@ -33,11 +34,11 @@ def sig(x):
     return float(f"{float(x):.7g}")
 
 
-def yahoo(sym, tries=3):
+def yahoo(sym, tries=3, query=None):
     p1 = int(dt.datetime.fromisoformat(START).replace(tzinfo=dt.timezone.utc).timestamp())
     p2 = int(time.time()) + 86400
-    url = (f"https://query1.finance.yahoo.com/v8/finance/chart/{sym}"
-           f"?period1={p1}&period2={p2}&interval=1d&events=div%2Csplit")
+    url = (f"https://query1.finance.yahoo.com/v8/finance/chart/{sym}?"
+           + (query or f"period1={p1}&period2={p2}&interval=1d&events=div%2Csplit"))
     for n in range(tries):
         try:
             r = get(url)
@@ -125,6 +126,52 @@ def unlag(d, c):
     return d[:-1], c[1:]
 
 
+def raw_bars(res):
+    """야후 응답의 봉을 고치지 않고 그대로. t 는 봉이 시작한 시각(UTC 초)이다."""
+    q = res["indicators"]["quote"][0]
+    keep = [i for i, c in enumerate(q["close"]) if c is not None]
+    return {"t": [res["timestamp"][i] for i in keep],
+            **{k[0]: [None if q[k][i] is None else sig(q[k][i]) for i in keep]
+               for k in ("open", "high", "low", "close")}}
+
+
+def fx_evidence(res):
+    """환율 봉의 값이 몇 시의 값인지 확인하는 자료. fx_check.py 가 읽는다.
+    ecb 는 매일 13:15 UTC(여름 12:15)의 값, hourly 는 야후 시간봉(최근 2년만 준다)이다."""
+    out = {"meta": {k: res["meta"].get(k) for k in
+                    ("symbol", "exchangeName", "exchangeTimezoneName", "gmtoffset", "dataGranularity")},
+           "daily": raw_bars(res), "errors": {}}
+    try:
+        f = ecb()
+        out["ecb"] = {"d": sorted(f), "c": [sig(f[d]) for d in sorted(f)]}
+    except Exception as e:
+        out["errors"]["ecb"] = f"{type(e).__name__} {str(e)[:120]}"
+    try:
+        h = raw_bars(yahoo("KRW=X", query="range=730d&interval=1h"))
+        out["hourly"] = {"t": h["t"], "c": h["c"]}
+    except Exception as e:
+        out["errors"]["hourly"] = f"{type(e).__name__} {str(e)[:120]}"
+    return out
+
+
+def pay_dates(sym, etf):
+    """나스닥이 공개하는 배당 내역에서 {배당락일: 지급일}. 미국 종목만 있다."""
+    r = get(f"https://api.nasdaq.com/api/quote/{sym}/dividends?assetclass={'etf' if etf else 'stocks'}",
+            headers={**UA, "Accept": "application/json"})
+    if r.status_code != 200:
+        raise RuntimeError(f"HTTP {r.status_code}")
+    iso = lambda x: dt.datetime.strptime(x, "%m/%d/%Y").strftime("%Y-%m-%d")
+    out = {}
+    for e in (((r.json().get("data") or {}).get("dividends") or {}).get("rows") or []):
+        try:
+            ex, pay = iso(e["exOrEffDate"]), iso(e["paymentDate"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if ex >= START and pay >= ex:
+            out[ex] = pay
+    return dict(sorted(out.items()))
+
+
 def gap_by_year(series, ref):
     """연도별 평균 차이(%). series 는 {날짜: 값}."""
     y = {}
@@ -149,17 +196,24 @@ def main():
             bad, jump = check(rows)
             zero, low = thin(rows)
             cols = list(zip(*rows))
+            pay = {}
+            if div and ccy == "USD":
+                try:
+                    known = pay_dates(sym, sector in ("지수", "레버리지", "현금 · 금"))
+                    pay = {d: known[d] for d in div if d in known}
+                except Exception as e:
+                    index.setdefault("payFailed", {})[doc] = f"{type(e).__name__} {str(e)[:120]}"
             write(os.path.join(OUT, f"{doc}.json"),
                   {"id": doc, "sym": sym, "name": name, "ccy": ccy, "sector": sector,
                    "src": "yahoo", "since": SINCE.get(doc, rows[0][0]),
                    **{k: list(cols[i]) for i, k in enumerate("dohlcav")},
-                   "div": div, "split": spl})
+                   "div": div, "pay": pay, "split": spl})
             dates[doc] = (ccy, set(cols[0]), cols[0][0], cols[0][-1])
             index["tickers"][doc] = {
                 "sym": sym, "name": name, "ccy": ccy, "sector": sector,
                 "since": SINCE.get(doc, cols[0][0]),
                 "from": cols[0][0], "to": cols[0][-1], "n": len(rows),
-                "div": len(div), "split": spl, "empty": empty, "badRange": bad, "jump": jump,
+                "div": len(div), "noPay": [d for d in div if d not in pay], "split": spl, "empty": empty, "badRange": bad, "jump": jump,
                 "zeroVol": zero, "lowVol": low}
             print(f"ok   {doc:8s}{len(rows):5d}  {cols[0][0]} ~ {cols[0][-1]}")
         except Exception as e:
@@ -175,7 +229,9 @@ def main():
                 d for d in ref[1] - ds if first <= d <= last)
 
     try:
-        rows, _, _, empty = parse(yahoo("KRW=X"))
+        res = yahoo("KRW=X")
+        write(os.path.join(OUT, "FXCHECK.json"), fx_evidence(res))
+        rows, _, _, empty = parse(res)
         today = now.astimezone(ZoneInfo("Europe/London")).strftime("%Y-%m-%d")
         rows = [r for r in rows if r[0] < today]            # 진행 중인 날은 버린다
         raw = {r[0]: r[4] for r in rows}
