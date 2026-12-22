@@ -8,7 +8,7 @@ const fx = { d: [0, 1, 2, 3, 4, 5].map(day), c: [1000, 1000, 1100, 1200, 1300, 1
 
 { // 다음 날 시가 체결, 매수일과 매도일 환율, 양쪽 비용
   const t = mk('U', 'USD', [10, 11, 12, 20, 9, 9], [10, 11, 12, 13, 14, 15]);
-  const r = A.simulate([t], fx, script({ U: { 0: { in: {} }, 2: { do: { sell: 3, why: 'x' } } } }), { weight: 50 });
+  const r = A.simulate([t], fx, script({ U: { 0: { in: {} }, 2: { do: { sell: 1, why: 'x' } } } }), { weight: 50 });
   assert.deepStrictEqual(r.fills.map(f => [f.d, f.side, f.px]), [[day(1), 'buy', 11], [day(3), 'sell', 20]]);
   const got = 50 / (11 * 1000) * 20 * 1200;
   near(r.cash, 100 - 50 * 1.001 + got * 0.999); near(r.trades[0].pnl, got * 0.999 - 50 * 1.001);
@@ -25,17 +25,30 @@ const fx = { d: [0, 1, 2, 3, 4, 5].map(day), c: [1000, 1000, 1100, 1200, 1300, 1
   assert.deepStrictEqual(r.fills.map(f => [f.d, f.px]), [[day(2), 12]]); near(r.cash, 90 + 10 / 12);
   assert.strictEqual(mk('s', 'KRW', [1, 2], [1, 2], { since: day(1) }).d.length, 1);
 }
+{ // 나눠 팔고 다시 사기: 회차와 평단이 남은 수량을 따라간다
+  const f = [10, 10, 20, 30, 30, 30], t = mk('g', 'KRW', f, f), seen = [];
+  const s = script({ g: { 0: { in: { split: 2 } }, 1: { do: { buy: 1 } }, 2: { do: { sell: .5 } }, 3: { do: { buy: 1 } } } }), m = s.manage;
+  s.manage = (p, t, i) => { seen.push([p.units, +p.avg.toFixed(4), p.lastPx, p.fills]); return m(p, t, i); };
+  A.simulate([t], fx, s, { fee: 0, weight: 60 });          // 회당 30: 10원에 3주, 20원에 1.5주
+  assert.deepStrictEqual(seen, [[1, 10, 10, 1], [2, 13.3333, 20, 2], [1, 13.3333, 20, 2], [2, +((2.25 * 40 / 3 + 30) / 3.25).toFixed(4), 30, 3], [2, +((2.25 * 40 / 3 + 30) / 3.25).toFixed(4), 30, 3]]);
+}
+{ // 평가 항목
+  const r = { trades: [{ id: 'a', pnl: 4, ret: 10 }, { id: 'b', pnl: -1, ret: -5 }], open: [{ id: 'a', pnl: 1 }], curve: [['2020-12-30', 110], ['2020-12-31', 99], ['2021-01-04', 104.5], ['2021-01-05', 121]] };
+  const q = A.report(r, d => d < '2021' ? '상승' : '하락');
+  near(q.year[2020], -1); near(q.year[2021], (121 / 99 - 1) * 100); assert(q.payoff === 2 && q.open === 1); assert.deepStrictEqual(q.pnl, [['a', 5], ['b', -1]]);
+  assert.deepStrictEqual(q.under, { days: 5, from: '2020-12-30', to: '2021-01-04', ended: true }); near(q.state['상승'].ret, -1); assert(q.state['하락'].days === 2);
+}
 { // 전략 C 의 매도 · 추가 매수 판단
   const R = { ...E.DEFAULTS }, t = mk('m', 'USD', [1], [1]), s = A.strategyC(R, t), T = (c, ma) => ({ c: [c], x: { m: { 20: [ma] } } });
   const p = { avg: 100, first: 100, stop: 10, step: 4, split: 3, fills: 1, took: 0 };
   assert.deepStrictEqual(s.manage(p, T(97, 0), 0), null);
   assert.deepStrictEqual(s.manage(p, T(96, 0), 0), { buy: 1 });
   assert.deepStrictEqual(s.manage(p, T(91, 0), 0), { buy: 2 });
-  assert.deepStrictEqual(s.manage(p, T(90, 0), 0), { sell: 3, why: '손절' });
-  assert.deepStrictEqual(s.manage(p, T(105, 0), 0), { sell: 1, why: '익절' });
-  assert.deepStrictEqual(s.manage(p, T(111, 0), 0), { sell: 2, why: '익절' });
+  assert.deepStrictEqual(s.manage(p, T(90, 0), 0), { sell: 1, why: '손절' });
+  assert.deepStrictEqual(s.manage(p, T(105, 0), 0), { sell: 1 / 3, took: 1, why: '익절' });
+  assert.deepStrictEqual(s.manage(p, T(111, 0), 0), { sell: 2 / 3, took: 2, why: '익절' });
   assert.deepStrictEqual(s.manage({ ...p, took: 1 }, T(96, 0), 0), null);
-  assert.deepStrictEqual(s.manage({ ...p, took: 1 }, T(101, 102), 0), { sell: 3, why: '20일선 이탈' });
+  assert.deepStrictEqual(s.manage({ ...p, took: 1 }, T(101, 102), 0), { sell: 1, why: '20일선 이탈' });
 }
 { // 시장 조건: 마지막 날 미국이 급락하면 미국 종목은 그날, 국내 종목은 다음 판단부터 막힌다
   const n = 90, up = [...Array(n)].map((_, i) => 100 + i), drop = [...up.slice(0, -1), 50], dip = [...up.slice(0, -1), up[n - 2] - 3];

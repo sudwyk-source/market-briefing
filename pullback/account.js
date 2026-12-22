@@ -49,7 +49,7 @@
       },
       manage(p, t, i) {
         const c = t.c[i];
-        if (c <= p.avg * (1 - p.stop / 100)) return { sell: 3, why: '손절' };
+        if (c <= p.avg * (1 - p.stop / 100)) return { sell: 1, why: '손절' };
         if (p.took === 0) {
           let n = 0;
           while (p.fills + n < p.split && c <= p.first * (1 - p.step * (p.fills + n) / 100)) n++;
@@ -58,15 +58,16 @@
         let took = p.took;
         if (took === 0 && c >= p.avg * (1 + R.t1 / 100)) took = 1;
         if (took === 1 && c >= p.avg * (1 + R.t2 / 100)) took = 2;
-        if (took > 0 && c < t.x.m[20][i]) return { sell: 3, why: '20일선 이탈' };
-        return took > p.took ? { sell: took - p.took, why: '익절' } : null;
+        if (took > 0 && c < t.x.m[20][i]) return { sell: 1, why: '20일선 이탈' };
+        return took > p.took ? { sell: (took - p.took) / (3 - p.took), took, why: '익절' } : null;   // 처음 수량의 1/3씩
       }
     };
   }
 
   // 계좌를 날짜순으로 돌린다.
   // strat.entry(t,i)    → null 또는 {score, split, ...}. score 가 작은 순서로 산다
-  // strat.manage(p,t,i) → null, {buy: 회수}, {sell: 처음 수량의 1/3 단위, 3이면 전부, why}
+  // strat.manage(p,t,i) → null, {buy: 회수}, {sell: 남은 수량 중 팔 비율, 1이면 전부, why, took?}
+  // p 에는 평단 avg, 첫 매수가 first, 직전 매수가 lastPx, 매수 회수 fills, 남은 회차 units, 익절 단계 took 이 있다
   function simulate(list, fx, strat, options) {
     const O = { ...OPTIONS, ...options }, fee = O.fee / 100, rate = lookup(fx.d, fx.c);
     const days = [...new Set(list.flatMap(t => t.d))].sort().filter(d => (!O.from || d >= O.from) && (!O.to || d <= O.to));
@@ -80,17 +81,17 @@
       let p = pos.get(t); const want = o.unit * o.buy, amt = Math.min(want, cash / (1 + fee));
       if (amt < want * 0.999) short++;
       if (amt < want * 0.01) return;                       // 현금이 없으면 사지 않는다
-      if (!p) pos.set(t, p = { t, in: d, i: t.at.get(d), qty: 0, all: 0, basis: 0, cost: 0, got: 0, fills: 0, took: 0, first: px, unit: o.unit, ...o.sig });
+      if (!p) pos.set(t, p = { t, in: d, i: t.at.get(d), qty: 0, avg: 0, basis: 0, cost: 0, got: 0, fills: 0, units: 0, took: 0, first: px, unit: o.unit, ...o.sig });
       const q = amt / (px * r);
-      p.qty += q; p.all += q; p.basis += q * px; p.avg = p.basis / p.all; p.fills += o.buy;
+      p.basis = p.qty * p.avg + q * px; p.qty += q; p.avg = p.basis / p.qty; p.fills += o.buy; p.units += o.buy; p.lastPx = px;
       p.cost += amt * (1 + fee); cash -= amt * (1 + fee); fees += amt * fee;
       fills.push({ d, id: t.id, side: 'buy', px, amt });
     }
     function sell(t, o, d, px, r) {
-      const p = pos.get(t), q = o.sell >= 3 ? p.qty : Math.min(p.qty, p.all / 3 * o.sell), amt = q * px * r;
-      p.qty -= q; p.got += amt * (1 - fee); cash += amt * (1 - fee); fees += amt * fee; p.took += o.sell;
+      const p = pos.get(t), all = o.sell >= 1 - 1e-9, q = all ? p.qty : p.qty * o.sell, amt = q * px * r;
+      p.qty -= q; p.got += amt * (1 - fee); cash += amt * (1 - fee); fees += amt * fee; p.units *= 1 - o.sell; p.took = o.took ?? p.took;
       fills.push({ d, id: t.id, side: 'sell', px, amt, why: o.why });
-      if (o.sell >= 3) {
+      if (all) {
         trades.push({ id: t.id, in: p.in, out: d, fills: p.fills, cost: p.cost, pnl: p.got - p.cost, ret: (p.got / p.cost - 1) * 100, why: o.why, hold: t.at.get(d) - p.i });
         pos.delete(t);
       }
@@ -145,6 +146,32 @@
     return simulate(L, fx, strat, { ...O, weight: 100 / L.length / (1 + O.fee / 100), maxPos: L.length });
   }
 
+  // 장세: SPY 가 200일선 위이고 200일선이 오르면 상승, 아래이고 내리면 하락, 나머지는 횡보
+  function regimes(spy) {
+    const m = spy.x.m[200];
+    return lookup(spy.d, spy.c.map((c, i) => !i || m[i - 1] == null ? null : c > m[i] && m[i] > m[i - 1] ? '상승' : c < m[i] && m[i] < m[i - 1] ? '하락' : '횡보'));
+  }
+
+  // 평가 항목. 장세별 수익은 전날까지의 장세로 그날 수익을 나눠 곱한 값이다
+  function report(r, regime) {
+    const year = {}, state = {}, pnl = {}, W = r.trades.filter(q => q.pnl > 0), L = r.trades.filter(q => q.pnl <= 0), avg = a => a.length ? a.reduce((s, q) => s + q.ret, 0) / a.length : null;
+    let prev = r.start ?? 100, pk = prev, since = null, under = { days: 0 };
+    for (const [d, v] of r.curve) {
+      const g = v / prev, y = d.slice(0, 4), s = regime(d, true);
+      year[y] = (year[y] ?? 1) * g; if (s) { state[s] ??= { days: 0, g: 1 }; state[s].days++; state[s].g *= g; }
+      since ??= d; if (v >= pk) { pk = v; since = d; }
+      const days = Math.round((Date.parse(d) - Date.parse(since)) / 864e5); if (days > under.days) under = { days, from: since, to: d };
+      prev = v;
+    }
+    for (const q of [...r.trades, ...r.open]) pnl[q.id] = (pnl[q.id] || 0) + q.pnl;
+    const pct = o => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, (v - 1) * 100]));
+    return { year: pct(year), state: Object.fromEntries(Object.entries(state).map(([k, v]) => [k, { days: v.days, ret: (v.g - 1) * 100 }])),
+      payoff: W.length && L.length ? avg(W) / -avg(L) : null, worst: r.trades.length ? Math.min(...r.trades.map(q => q.ret)) : null,
+      // 고점을 다시 넘기까지 가장 오래 걸린 기간. ended 가 false 면 기간 끝까지 회복하지 못했다
+      under: { ...under, ended: under.to !== r.curve.at(-1)?.[0] }, open: r.open.reduce((s, q) => s + q.pnl, 0),
+      pnl: Object.entries(pnl).sort((a, b) => b[1] - a[1]) };
+  }
+
   // 누적 수익률, 연평균 수익률, 최대 낙폭 (모두 %)
   function score(curve, start) {
     let pk = start, dd = 0; for (const [, v] of curve) { pk = Math.max(pk, v); dd = Math.min(dd, v / pk - 1); }
@@ -153,5 +180,5 @@
     return { total: (end / start - 1) * 100, cagr: years ? ((end / start) ** (1 / years) - 1) * 100 : 0, mdd: dd * 100 };
   }
 
-  root.Account = { OPTIONS, prep, lookup, strategyC, simulate, hold, score };
+  root.Account = { OPTIONS, prep, lookup, strategyC, simulate, hold, score, regimes, report };
 })(typeof window !== 'undefined' ? window : globalThis);
