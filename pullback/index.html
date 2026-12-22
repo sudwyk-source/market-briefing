@@ -2,7 +2,7 @@
 <html lang="ko"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>5일선 눌림 매매</title>
-<meta name="claude:search" content="관심종목이 5일선 눌림 매수 기준에 맞는지 매일 종가로 판정하고, 종목별 투자 금액과 분할 매수 가격을 계획하고, 가상 매매와 실제 매매를 기록해 평단과 손익을 비교하는 도구. 일봉 차트와 이동평균선, 구름, RSI, 거래량, 과거 데이터 검증 화면이 있다. 매매일지, 주식 스캐너, 백테스트.">
+<meta name="claude:search" content="관심종목이 5일선 눌림 매수 기준에 맞는지 매일 종가로 판정하고, 종목별 투자 금액과 분할 매수 가격을 계획하고, 가상 매매와 실제 매매를 기록해 평단과 손익을 비교하는 도구. 일봉 차트와 이동평균선, 구름, RSI, 거래량, 과거 데이터 검증 화면, 여러 전략의 누적 수익 · 최대 하락 · 연도별 결과를 나란히 보는 비교 화면이 있다. 매매일지, 주식 스캐너, 백테스트.">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/pretendard@1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
 <style>
 :root{color-scheme:light dark;--bg:light-dark(#fff,#111418);--ink:light-dark(#14181d,#eceff3);--dim:light-dark(#59636f,#a3adb9);--line:light-dark(#dfe3e8,#2b323a);--soft:light-dark(#f3f5f7,#1a1f25);--up:light-dark(#d02a35,#ff6b70);--down:light-dark(#1c5fd0,#6aa2ff);--ok:light-dark(#0b6b45,#4cc38a);--m5:light-dark(#2b323b,#e6eaef);--m20:light-dark(#d6202f,#ff5a63);--m50:light-dark(#2468e0,#5f98ff);--m60:light-dark(#0f9360,#35c48a);--m120:light-dark(#8128b0,#c07be6);--m200:light-dark(#f08010,#ff9f3d);--cloud:light-dark(#8d97a333,#8d97a344)}
@@ -30,7 +30,7 @@ nav [aria-selected=true]{color:var(--ink);border-color:var(--ink);font-weight:60
 </style>
 <header><div class="w"><div><h1>5일선 눌림 매매</h1><p class="s dim" id="asof">시세를 불러오는 중입니다</p></div>
 <div class="seg" id="ccy" role="group" aria-label="통화"><button data-ccy="KRW">원</button><button data-ccy="USD">달러</button></div></div></header>
-<nav><div class="w" role="tablist"><button role="tab" data-tab="today">오늘 체크</button><button role="tab" data-tab="book">내 매매</button><button role="tab" data-tab="test">과거 검증</button><button role="tab" data-tab="rules">기준</button><button role="tab" data-tab="collab">협업</button></div></nav>
+<nav><div class="w" role="tablist"><button role="tab" data-tab="today">오늘 체크</button><button role="tab" data-tab="book">내 매매</button><button role="tab" data-tab="test">과거 검증</button><button role="tab" data-tab="cmp">전략 비교</button><button role="tab" data-tab="rules">기준</button><button role="tab" data-tab="collab">협업</button></div></nav>
 <p class="w s" id="note" role="status" style="padding-block:10px" hidden></p>
 
 <style>
@@ -90,6 +90,30 @@ table{width:100%;border-collapse:collapse}th,td{padding:10px 8px;border-bottom:1
 <ul class="lim s dim"><li>신호가 난 날 종가에 첫 매수를 했다고 봅니다. 실제로는 다음 날 시가에 사게 되어 결과가 달라집니다.</li><li>-5% 점검에서 뉴스를 보고 파는 판단은 과거로 재현할 수 없어 빠져 있습니다.</li><li>같은 날 손절선과 익절선이 모두 닿으면 손절로 처리합니다.</li><li>지금 관심 있는 종목으로만 돌린 결과라 실제보다 좋게 나오기 쉽습니다.</li><li>종목마다 같은 금액을 배정했다고 보고, 쉬고 있는 돈까지 포함한 배정 금액 전체 대비 수익률입니다.</li></ul></div></section>
 
 <style>
+:root{--s1:light-dark(#257de0,#338ced);--s2:light-dark(#f47230,#e76624);--s3:light-dark(#00b894,#00a888);--s4:light-dark(#f2a600,#d28e05);--s5:light-dark(#ee7fac,#e24d8b)}
+#v-cmp{word-break:keep-all}#v-cmp h2{font-size:clamp(22px,3vw,30px);max-width:34ch;text-wrap:balance}#v-cmp h3{margin:32px 0 6px}.sub{max-width:70ch;margin-top:8px}
+.bar{display:flex;flex-wrap:wrap;gap:10px 16px;justify-content:space-between;align-items:center;margin:20px 0 8px}
+#ck{display:flex;flex-wrap:wrap;gap:6px}#ck button{display:flex;align-items:center;gap:7px;min-height:44px;padding:0 12px;border:1px solid var(--line);border-radius:8px;background:var(--bg)}
+#ck [aria-pressed=false]{color:var(--dim);text-decoration:line-through}#ck [aria-pressed=false] i{opacity:.25}
+i.ln{display:inline-block;width:16px;height:0;border-top:3px solid var(--k);flex:none;vertical-align:middle}i.ln.ds{border-top-style:dashed}
+.cbox{position:relative}#cc{width:100%;height:380px;display:block;touch-action:pan-y}
+#ct{position:absolute;top:6px;pointer-events:none;padding:9px 12px;border:1px solid var(--line);border-radius:8px;background:var(--bg);font-size:14px;box-shadow:0 4px 14px #0002;min-width:168px}#ct div{display:flex;gap:8px;align-items:center}#ct b{margin-left:auto;padding-left:12px}
+.fz th:first-child,.fz td:first-child{position:sticky;left:0;background:var(--bg)}.fz td:first-child .ln{margin-right:8px}
+.sts{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,360px),1fr));gap:0 40px}.sts article{padding:16px 0}.sts h4{margin:0 0 4px;font-size:17px;display:flex;align-items:center;gap:8px}.sts p{margin:4px 0}
+@media(max-width:600px){#cc{height:320px}}
+</style>
+<section id="v-cmp" hidden><div class="w pad"><p id="cn" class="dim">비교 자료를 불러오는 중입니다</p><div id="cmp" hidden>
+<div class="seg" id="cset" role="group" aria-label="종목 묶음"></div>
+<h2 id="ch" style="margin-top:20px"></h2><p class="sub" id="cs"></p>
+<div class="bar"><div id="ck" role="group" aria-label="차트에 표시할 전략"></div><div class="seg" id="cmode" role="group" aria-label="차트 종류"><button data-cmode="v">누적 수익</button><button data-cmode="w">고점 대비 하락</button></div></div>
+<div class="cbox"><svg id="cc" role="img" tabindex="0" aria-label="전략별 누적 수익 곡선. 좌우 화살표로 날짜를 옮깁니다"></svg><div id="ct" hidden></div></div><p class="s dim" id="cx"></p>
+<h3>한눈에 비교</h3><div class="scroll fz" id="c1"></div>
+<h3>연도별 수익</h3><div class="scroll fz" id="c2"></div>
+<h3>장세별 수익</h3><p class="s dim">SPY가 오르는 200일선 위면 상승장, 내리는 200일선 아래면 하락장, 나머지는 횡보장입니다.</p><div class="scroll fz" id="c3"></div>
+<h3>전략별 규칙과 결과</h3><div class="sts" id="c4"></div>
+<ul class="lim s dim"><li id="cl"></li><li>지금 관심 있는 종목으로 과거를 돌린 결과라 실제보다 좋게 나오기 쉽습니다. 「지수 ETF」 결과를 함께 보세요.</li><li>한 종목에 계좌의 10%까지, 최대 10종목을 삽니다. 세금은 빠져 있습니다.</li><li>「과거 검증」 탭은 신호 당일 종가에 사는 방식이라 여기의 C와 숫자가 다릅니다.</li></ul></div></div></section>
+
+<style>
 .set{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:18px 40px;max-width:980px}.set label{display:grid;grid-template-columns:minmax(0,1fr) 116px;gap:12px;align-items:center}.set small{display:block;color:var(--dim);font-size:14px;line-height:1.45}.set input{text-align:right}.set input[type=checkbox]{width:24px;min-height:24px;justify-self:end;accent-color:var(--ink)}
 dialog{width:min(520px,calc(100vw - 24px));max-height:calc(100vh - 24px);border:1px solid var(--line);border-radius:12px;background:var(--bg);color:var(--ink);padding:20px}dialog::backdrop{background:#0008}
 .fm{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin:16px 0}.fm>*{grid-column:span 1}.fm .f{grid-column:1/-1}.fm label span{display:block;font-size:14px;color:var(--dim);margin-bottom:4px}
@@ -128,7 +152,7 @@ dialog{width:min(520px,calc(100vw - 24px));max-height:calc(100vh - 24px);border:
 {
 const E=window.Engine,$=i=>document.getElementById(i),esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const MA=[[5,'m5'],[20,'m20'],[50,'m50'],[60,'m60'],[120,'m120'],[200,'m200']],KN={sim:'가상',real:'실제',old:'기존 보유'},SKIP=['SPY','SOXL','TQQQ'],MKT='SPYM';
-let S={by:'sec',tab:'today',sel:null,ccy:'KRW',mine:1,kind:'all',scope:'mine',range:130},db=null,T={},ORD=[],meta={},R={...E.DEFAULTS},cfg={},plans={},trades=[],G={},draft=null,edit=null,cache={},notes=[],ask='';
+let S={by:'sec',tab:'today',sel:null,ccy:'KRW',mine:1,kind:'all',scope:'mine',range:130,cset:'main',cmode:'v',off:{}},db=null,T={},ORD=[],meta={},R={...E.DEFAULTS},cfg={},plans={},trades=[],G={},draft=null,edit=null,cache={},notes=[],ask='',cmp=null;
 try{Object.assign(S,JSON.parse(localStorage.getItem('pb5')||'{}'),{sel:null})}catch{}
 const keep=()=>{try{localStorage.setItem('pb5',JSON.stringify(S))}catch{}};
 const fx=()=>+cfg.fx||1337,num=s=>{const v=parseFloat(String(s).replace(/[^0-9.\-]/g,''));return Number.isFinite(v)?v:null};
@@ -248,17 +272,57 @@ $('fm').addEventListener('submit',async e=>{e.preventDefault();const t=ft(),p=to
  if(await save('trades/'+id,r)){$('dlg').close();edit=null;$('fm').reset();say('기록했습니다')}else $('f-info').textContent='저장하지 못했습니다. 다시 눌러주세요.'});
 for(const i of['f-px','f-amt'])$(i).addEventListener('input',()=>{calc();info()});$('f-qty').addEventListener('input',()=>{$('f-amt').value='';info()});$('f-tk').addEventListener('change',()=>{fillPx();info()});for(const i of['f-kind','f-side'])$(i).addEventListener('change',info);$('f-no').onclick=()=>$('dlg').close();
 
-function tabs(){for(const b of document.querySelectorAll('[data-tab]')){const on=b.dataset.tab===S.tab;b.setAttribute('aria-selected',on);$('v-'+b.dataset.tab).hidden=!on}for(const[k,q]of[['ccy','ccy'],['mine','mine'],['by','by'],['kind','kind'],['scope','scope']])for(const b of $(k).children)b.setAttribute('aria-pressed',String(S[q])===b.dataset[q])}
+function tabs(){for(const b of document.querySelectorAll('[data-tab]')){const on=b.dataset.tab===S.tab;b.setAttribute('aria-selected',on);$('v-'+b.dataset.tab).hidden=!on}for(const[k,q]of[['ccy','ccy'],['mine','mine'],['by','by'],['kind','kind'],['scope','scope'],['cmode','cmode']])for(const b of $(k).children)b.setAttribute('aria-pressed',String(S[q])===b.dataset[q])}
 const typing=()=>document.activeElement?.id==='bud';
-function render(){tabs();if(!ORD.length)return;const i=T[MKT]?.d.at(-1);$('asof').textContent=i?`${day(i)} 미국장 종가 기준`+((Date.now()-new Date(i+'T21:00:00Z'))/864e5>5?', 시세가 오래됐습니다':''):'';if(S.tab==='today'){renderToday();if(!typing())renderDetail()}if(S.tab==='book')renderBook();if(S.tab==='test')renderTest();if(S.tab==='rules'&&!$('set').contains(document.activeElement))renderRules();if(S.tab==='collab')renderCollab()}
+function render(){tabs();if(S.tab==='cmp'&&!ORD.length)renderCmp();if(!ORD.length)return;const i=T[MKT]?.d.at(-1);$('asof').textContent=i?`${day(i)} 미국장 종가 기준`+((Date.now()-new Date(i+'T21:00:00Z'))/864e5>5?', 시세가 오래됐습니다':''):'';if(S.tab==='today'){renderToday();if(!typing())renderDetail()}if(S.tab==='book')renderBook();if(S.tab==='test')renderTest();if(S.tab==='rules'&&!$('set').contains(document.activeElement))renderRules();if(S.tab==='collab')renderCollab();if(S.tab==='cmp')renderCmp()}
 const WHO={gpt:'ChatGPT 검토',claude:'Claude 작업',me:'내 결정'};
 function renderCollab(){const L=[...notes].sort((a,b)=>(a.at||'')<(b.at||'')?1:-1),last=L[0];
  $('c-now').textContent=!last?'ChatGPT · Claude 협업':last.from==='gpt'?'Claude가 확인할 차례':'ChatGPT 답을 기다리는 중';
  $('c-prompt').textContent=ask||'요청 글이 아직 없습니다';
  $('c-list').innerHTML=L.length?L.map(n=>`<article class="ent"><header><span><b>${esc(WHO[n.from]||n.from)}</b> <span class="s dim">${esc(n.at?new Date(n.at).toLocaleString('ko-KR',{month:'long',day:'numeric',hour:'2-digit',minute:'2-digit'}):'')}</span></span>${n.from==='gpt'?`<button class="link" data-cdel="${esc(n.id)}">지우기</button>`:''}</header><div class="tx">${esc(n.text)}</div></article>`).join(''):'<p class="dim">아직 기록이 없습니다.</p>'}
+const TONE={s1:'--s1',s2:'--s2',s3:'--s3',s4:'--s4',s5:'--s5',ink:'--ink',dim:'--dim'},tone=r=>`var(${TONE[r.tone]||'--dim'})`,ln=r=>`<i class="ln${r.tone==='dim'?' ds':''}" style="--k:${tone(r)}"></i>`,n0=(v,d=0)=>v==null?'-':v.toFixed(d);
+const pick=()=>cmp.find(c=>c.id===S.cset)||cmp[0],eok=v=>v>=1e8?(v%1e8?(v/1e8).toFixed(2):v/1e8)+'억원':Math.round(v/1e4).toLocaleString('ko-KR')+'만원';
+function renderCmp(){if(!cmp)return;$('cn').hidden=!!cmp.length;$('cmp').hidden=!cmp.length;if(!cmp.length){$('cn').textContent='아직 비교 결과가 없습니다';return}
+ const c=pick(),R0=c.rows,tb=(h,b)=>`<table><thead><tr>${['전략',...h].map(x=>`<th>${x}</th>`).join('')}</tr></thead><tbody>${R0.map(r=>`<tr><td>${ln(r)}${esc(r.key)}</td>${b(r)}</tr>`).join('')}</tbody></table>`,td=v=>`<td class="${cl(v)}">${pc(v)}</td>`;
+ $('cset').innerHTML=cmp.map(x=>`<button data-cset="${esc(x.id)}" aria-pressed="${x===c}">${esc(x.name)}</button>`).join('');
+ $('ch').textContent=c.head;$('cs').textContent=c.sub;
+ $('ck').innerHTML=R0.map(r=>`<button data-ck="${esc(r.key)}" aria-pressed="${!S.off[r.key]}">${ln(r)}${esc(r.key)}</button>`).join('');
+ $('c1').innerHTML=tb(['누적 수익',`${eok(c.base)}이`,'연평균','최대 하락','평균 투입','매매','승률','손익비',`비용 ${c.high}%면`],r=>td(r.total)+`<td>${eok(c.base*(1+r.total/100))}</td>`+td(r.cagr)+`<td>${pc(r.mdd)}</td><td>${n0(r.used)}%</td><td>${r.n?r.n.toLocaleString('ko-KR'):'-'}</td><td>${r.win==null?'-':n0(r.win,1)+'%'}</td><td>${n0(r.payoff,2)}</td>`+td(r.high));
+ const ys=Object.keys(R0[0].year);$('c2').innerHTML=tb(ys.map(esc),r=>ys.map(y=>td(r.year[y])).join(''));
+ const st=['상승','횡보','하락'];$('c3').innerHTML=tb(st.map(k=>`${k}장 (${+c.days[k]||0}일)`),r=>st.map(k=>td(r.state[k])).join(''));
+ $('c4').innerHTML=R0.map(r=>{const g=r.pnl.filter(p=>p[1]>0).slice(0,3),b=r.pnl.filter(p=>p[1]<0).slice(-3).reverse(),L=l=>l.map(p=>`${esc(T[p[0]]?.name||p[0])} ${pc(p[1])}`).join(', '),kv=[r.pnl.length&&g.length?['많이 번 종목',L(g)]:0,b.length?['많이 잃은 종목',L(b)]:0,r.n?['가장 크게 진 매매',pc(r.worst)]:0,r.n&&r.open?['끝에 남은 미실현 손익',pc(r.open)]:0,r.fees>1?['낸 비용',n0(r.fees,1)+'%']:0,['고점 회복까지 가장 길 때',r.under.days.toLocaleString('ko-KR')+'일'+(r.under.ended?'':' (회복 못 함)')]].filter(Boolean);
+  return`<article><h4>${ln(r)}${esc(r.key)}${r.tag?`<span class="tag" style="font-weight:400">${esc(r.tag)}</span>`:''}</h4><p>${esc(r.rule)}</p>${r.say?`<p class="dim">${esc(r.say)}</p>`:''}<div class="kv" style="grid-template-columns:minmax(0,1fr)">${kv.map(([k,v])=>`<div><span class="dim" style="flex:none">${k}</span><span class="r">${v}</span></div>`).join('')}</div></article>`}).join('');
+ $('cl').textContent=`${c.from.slice(0,4)}년부터 ${c.to.slice(0,4)}년까지, 종가로 판단해 다음 거래일 시가에 사고판 결과입니다. 원화 기준이고 환율 변동, 배당, 매수 · 매도 각 ${c.fee}% 비용이 들어 있습니다. 종목별 손익과 비용은 시작 금액 대비입니다.`;
+ drawCmp()}
+let CX=null;
+function drawCmp(){const c=pick(),el=$('cc'),W=el.clientWidth||700,H=el.clientHeight||380,L=c.rows.filter(r=>!S.off[r.key]),m=S.cmode,nar=W<560,pr=nar?66:142,pl=54,pt=12,pb=28,n=c.d.length,all=L.flatMap(r=>r[m]);
+ const f=m==='v'?v=>Math.log(1+v/100):v=>v,lo=f(Math.min(0,...all)),hi=f(Math.max(m==='v'?1:0,...all)),X=i=>pl+i/(n-1)*(W-pl-pr),Y=v=>H-pb-(f(v)-lo)/(hi-lo||1)*(H-pt-pb);
+ const step=[1,2,5,10,20,25].find(s=>-lo/s<=6)||25,cand=m==='w'?Array.from({length:Math.floor(-lo/step)+1},(q,i)=>-i*step):[0,100,50,200,400,1000,2000,-50,25,10,5,-10,-25,15,20,2,300,75],tk=[];
+ for(const v of cand)if(f(v)>=lo-1e-9&&f(v)<=hi+1e-9&&tk.every(t=>Math.abs(Y(t)-Y(v))>=30))tk.push(v);
+ const yr=c.d.map((d,i)=>[d.slice(0,4),i]).filter(([y,i])=>i&&y!==c.d[i-1].slice(0,4)||!i);
+ const lab=L.map(r=>({r,y:Y(r[m].at(-1))})).sort((a,b)=>a.y-b.y);lab.forEach((q,i)=>{q.y=Math.max(q.y,pt,i?lab[i-1].y+18:0)});for(let i=lab.length-1,mx=H-pb;i>=0;i--){lab[i].y=Math.min(lab[i].y,mx);mx=lab[i].y-18}
+ const P=a=>a.map((v,i)=>(i?'L':'M')+X(i).toFixed(1)+' '+Y(v).toFixed(1)).join(''),x1=W-pr;
+ el.innerHTML=tk.map(v=>`<path d="M${pl} ${Y(v)}H${x1}" stroke="var(--line)" ${v?'':'style="stroke:var(--dim)"'}/><text x="${pl-8}" y="${Y(v)+4}" font-size="13" text-anchor="end" fill="var(--dim)">${v>0?'+':''}${v}%</text>`).join('')
+ +yr.map(([y,i],k)=>nar&&k%2?'':`<text x="${X(i)}" y="${H-6}" font-size="13" fill="var(--dim)">${esc(y)}</text>`).join('')
+ +[...L].reverse().map(r=>`<path d="${P(r[m])}" fill="none" stroke="${tone(r)}" stroke-width="2" stroke-linejoin="round" ${r.tone==='dim'?'stroke-dasharray="5 4"':''}/>`).join('')
+ +lab.map(({r,y})=>`<path d="M${x1+4} ${Y(r[m].at(-1))}L${x1+12} ${y}H${x1+18}" fill="none" stroke="${tone(r)}" stroke-width="2"/><text x="${x1+22}" y="${y+5}" font-size="14" fill="var(--ink)">${esc(nar?r.key.split(' ')[0]:r.key)}${m==='v'&&!nar?' '+pc(r.total):''}</text>`).join('')+'<g id="cg"></g>';
+ $('cx').textContent=m==='v'?'세로 간격은 비율입니다. 같은 높이만큼 오르면 같은 비율로 불어난 것입니다. 한 주에 한 점씩 그렸습니다.':'그 주에 직전 고점보다 가장 많이 내려간 폭입니다.';
+ el.setAttribute('aria-label',(m==='v'?'전략별 누적 수익':'전략별 고점 대비 하락')+' 곡선. 좌우 화살표로 날짜를 옮깁니다');
+ CX={n,pl,x1,X,Y,L,m,c,W,H,pt,pb};tip(null)}
+function tip(i){const t=$('ct'),q=CX;if(!q||i==null){t.hidden=true;if($('cg'))$('cg').innerHTML='';if(q)q.i=null;return}
+ i=Math.max(0,Math.min(q.n-1,i));q.i=i;const x=q.X(i),L=[...q.L].sort((a,b)=>b[q.m][i]-a[q.m][i]);
+ $('cg').innerHTML=`<path d="M${x} ${q.pt}V${q.H-q.pb}" stroke="var(--dim)"/>`+q.L.map(r=>`<circle cx="${x}" cy="${q.Y(r[q.m][i])}" r="4" fill="${tone(r)}" stroke="var(--bg)" stroke-width="2"/>`).join('');
+ t.innerHTML=`<span class="dim">${esc(q.c.d[i].replace(/-/g,'. '))}</span>`+L.map(r=>`<div>${ln(r)}<span>${esc(r.key)}</span><b>${pc(r[q.m][i])}</b></div>`).join('');t.hidden=false;
+ const w=t.offsetWidth;t.style.left=(x+14+w<q.W?x+14:Math.max(0,x-w-14))+'px'}
+$('cc').addEventListener('pointermove',e=>{if(!CX)return;const b=$('cc').getBoundingClientRect();tip(Math.round((e.clientX-b.left-CX.pl)/(CX.x1-CX.pl)*(CX.n-1)))});
+$('cc').addEventListener('pointerdown',e=>{if(!CX)return;const b=$('cc').getBoundingClientRect();tip(Math.round((e.clientX-b.left-CX.pl)/(CX.x1-CX.pl)*(CX.n-1)))});
+$('cc').addEventListener('pointerleave',e=>{if(e.pointerType==='mouse')tip(null)});$('cc').addEventListener('blur',()=>tip(null));
+$('cc').addEventListener('keydown',e=>{const k={ArrowLeft:-1,ArrowRight:1}[e.key];if(!k||!CX)return;e.preventDefault();tip((CX.i??(k>0?-1:CX.n))+k*(e.shiftKey?10:1))});
 document.addEventListener('click',async e=>{const b=e.target.closest('button');if(!b)return;const d=b.dataset;
  if(d.tab){S.tab=d.tab;$('detail').classList.remove('on');keep();render();scrollTo(0,0)}
  else if(d.ccy){S.ccy=d.ccy;keep();render()}else if(d.by){S.by=d.by;keep();render()}else if('mine'in d){S.mine=+d.mine;keep();render()}else if(d.kind&&b.parentNode.id==='kind'){S.kind=d.kind;keep();render()}else if(d.scope){S.scope=d.scope;keep();render()}
+ else if(d.cset){S.cset=d.cset;keep();renderCmp()}else if(d.cmode){S.cmode=d.cmode;keep();tabs();drawCmp()}
+ else if(d.ck){const o={...S.off};if(o[d.ck])delete o[d.ck];else if(pick().rows.filter(r=>!o[r.key]).length>1)o[d.ck]=1;else{say('한 가지는 남겨두어야 합니다');return}S.off=o;keep();b.setAttribute('aria-pressed',!o[d.ck]);drawCmp()}
  else if(d.sel){S.sel=d.sel;$('detail').classList.add('on');$('detail').scrollTop=0;renderToday();renderDetail()}
  else if(d.go){S.tab='today';S.sel=d.go;render();$('detail').classList.add('on')}
  else if(b.id==='c-copy'){try{await navigator.clipboard.writeText(ask);say('요청 글을 복사했습니다')}catch{getSelection().selectAllChildren($('c-prompt'));say('글이 선택됐습니다. Ctrl+C로 복사하세요')}}
@@ -285,6 +349,7 @@ async function start(hot){if(hot?.S)Object.assign(S,hot.S);tabs();db=await windo
  db.collection('trades').onSnapshot(s=>{trades=s.docs.map(d=>({...d.data(),id:d.id,px:+d.data().px,qty:+d.data().qty}));go('trades')},dead);
  db.doc('meta/app').onSnapshot(s=>{meta=s.data()||{};go('meta')},dead);
  db.collection('collab').onSnapshot(s=>{notes=s.docs.filter(d=>d.id!=='prompt').map(d=>({...d.data(),id:d.id}));ask=s.docs.find(d=>d.id==='prompt')?.data().text||'';if(S.tab==='collab')renderCollab()},dead);
+ db.collection('compare').onSnapshot(s=>{cmp=s.docs.map(d=>({...d.data(),id:d.id})).sort((a,b)=>a.ord-b.ord);if(S.tab==='cmp')renderCmp()},dead);
  db.collection('px').onSnapshot(s=>{raw=s.docs;if(!raw.length&&!s.metadata.fromCache)$('asof').textContent='아직 시세가 들어오지 않았습니다';if($('note').textContent.startsWith('시세 저장소'))say('');go('px')},dead)}
 window.claude?.hot?.snapshot?.(()=>({S}));
 window.claude?.hot?.ready?window.claude.hot.ready(start):start(window.claude?.hot?.data??{});
