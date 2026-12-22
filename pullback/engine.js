@@ -1,0 +1,205 @@
+// 5일선 눌림 매매 규칙 계산. 화면(index.html)과 검증이 같은 함수를 쓴다.
+// 종목 하나 = {id,name,ccy,sector,d[],h[],l[],c[],v[]}  (오래된 날 → 최근 날)
+(function (root) {
+  const DEFAULTS = {
+    gate: true,          // 시장(SPYM) 60일선 조건
+    trend: 'ma',         // 'ma' 60일선 위 + 20일선 상승, 'cloud' 구름 위, 'none' 없음
+    align: false,        // 20 > 60 > 120 정배열
+    rsi: false,          // RSI 40~50
+    brk: false,          // 고점 돌파 뒤 눌림
+    volx: 2,             // 하락일 거래량이 평균의 몇 배면 제외
+    split: 3,            // 분할 횟수 (1 또는 3)
+    step: 4,             // 분할 간격 %
+    stop: 10,            // 손절 %
+    check: 5,            // 점검 %
+    calmStop: 5,         // 덜 움직이는 종목의 손절 %
+    calmMove: 2,         // 하루 평균 변동이 이 % 미만이면 덜 움직이는 종목
+    t1: 5, t2: 10,       // 익절 %
+    fee: 0.1             // 매수 · 매도 각각의 비용 %
+  };
+
+  const sma = (a, n) => {
+    const out = new Array(a.length).fill(null); let s = 0;
+    for (let i = 0; i < a.length; i++) {
+      s += a[i]; if (i >= n) s -= a[i - n];
+      if (i >= n - 1) out[i] = s / n;
+    }
+    return out;
+  };
+  function rsi(c, n) {
+    const out = new Array(c.length).fill(null); let g = 0, l = 0;
+    for (let i = 1; i < c.length; i++) {
+      const x = c[i] - c[i - 1], u = Math.max(x, 0), d = Math.max(-x, 0);
+      if (i <= n) { g += u / n; l += d / n; } else { g = (g * (n - 1) + u) / n; l = (l * (n - 1) + d) / n; }
+      if (i >= n) out[i] = l === 0 ? 100 : 100 - 100 / (1 + g / l);
+    }
+    return out;
+  }
+  const mid = (h, l, i, n) => {
+    if (i < n - 1) return null;
+    let a = -Infinity, b = Infinity;
+    for (let k = i - n + 1; k <= i; k++) { if (h[k] > a) a = h[k]; if (l[k] < b) b = l[k]; }
+    return (a + b) / 2;
+  };
+
+  // 지표 전체를 한 번에 계산한다. spanA/spanB 는 26일 앞으로 밀린 값까지 담아 길이가 더 길다.
+  function indicators(t) {
+    const { h, l, c, v } = t, n = c.length;
+    const m = {}; for (const k of [5, 20, 50, 60, 120, 200]) m[k] = sma(c, k);
+    const SH = 25, spanA = new Array(n + SH).fill(null), spanB = new Array(n + SH).fill(null);
+    for (let i = 0; i < n; i++) {
+      const a = mid(h, l, i, 9), b = mid(h, l, i, 26), s = mid(h, l, i, 52);
+      if (a != null && b != null) spanA[i + SH] = (a + b) / 2;
+      if (s != null) spanB[i + SH] = s;
+    }
+    const mv = c.map((x, i) => i ? Math.abs(x / c[i - 1] - 1) * 100 : 0);
+    // 최근 10일 안에 '그 전 60일 최고가'를 종가로 넘은 날이 있었나
+    const broke = c.map((x, i) => {
+      if (i < 60) return false;
+      let hi = -Infinity; for (let k = i - 60; k < i; k++) if (h[k] > hi) hi = h[k];
+      return x > hi;
+    });
+    return { m, rsi: rsi(c, 14), spanA, spanB, va: sma(v, 20), move: sma(mv, 20), move60: sma(mv, 60), broke };
+  }
+
+  // i번째 날 종가로 본 조건별 통과 여부. null 은 데이터가 모자라 판단할 수 없음.
+  function checks(t, x, i, R) {
+    const c = t.c[i], M = k => x.m[k][i], has = (...a) => a.every(q => q != null);
+    const a = x.spanA[i], b = x.spanB[i];
+    const down = i > 0 && c < t.c[i - 1];
+    let recent = false; for (let k = Math.max(0, i - 10); k < i; k++) if (x.broke[k]) recent = true;
+    return {
+      ma60: has(M(60)) ? c > M(60) : null,
+      up20: has(M(20), x.m[20][i - 1]) ? M(20) > x.m[20][i - 1] : null,
+      below5: has(M(5)) ? c < M(5) : null,
+      volOk: i > 0 && has(x.va[i - 1]) ? !(down && t.v[i] >= R.volx * x.va[i - 1]) : null,
+      align: has(M(20), M(60), M(120)) ? M(20) > M(60) && M(60) > M(120) : null,
+      cloud: has(a, b) ? c > Math.max(a, b) : null,
+      rsi: has(x.rsi[i]) ? x.rsi[i] >= 40 && x.rsi[i] <= 50 : null,
+      brk: i >= 70 ? recent : null
+    };
+  }
+  function trendOk(k, R) {
+    if (R.trend === 'ma' && !(k.ma60 && k.up20)) return false;
+    if (R.trend === 'cloud' && !k.cloud) return false;
+    if (R.align && !k.align) return false;
+    if (R.brk && !k.brk) return false;
+    return true;
+  }
+  const entryOk = (k, R) => trendOk(k, R) && !!k.below5 && !!k.volOk && (!R.rsi || !!k.rsi);
+
+  const isCalm = (x, i, R) => x.move60[i] != null && x.move60[i] < R.calmMove;
+  // 종목의 손절폭 · 분할 간격. 덜 움직이는 종목은 좁게 잡는다.
+  function bands(x, i, R) {
+    const calm = isCalm(x, i, R), stop = calm ? Math.min(R.calmStop, R.stop) : R.stop;
+    return { calm, stop, step: calm ? R.step / 2 : R.step };
+  }
+
+  // 시장 조건: 날짜별로 SPYM 종가가 60일선 위인지
+  function gateMap(spym) {
+    const m = sma(spym.c, 60), o = {};
+    spym.d.forEach((d, i) => { o[d] = m[i] == null ? null : spym.c[i] > m[i]; });
+    return o;
+  }
+
+  // 한 종목을 과거로 돌린다. 신호가 난 날 종가에 첫 매수를 했다고 본다.
+  // 같은 날 손절선과 익절선이 모두 닿으면 손절을 먼저 친다(불리한 쪽).
+  function runOne(t, x, gate, R, from) {
+    const fee = R.fee / 100, trades = [], days = [];
+    let p = null, cash = 0;
+    const close = (i, why) => {
+      const cost = p.cost, got = p.got;
+      trades.push({ id: t.id, in: t.d[p.i], out: t.d[i], fills: p.fills, cost, pnl: got - cost, ret: (got - cost) / cost * 100, why, used: cost, hold: i - p.i });
+      cash += got - cost; p = null;
+    };
+    const buy = (px, amt) => { p.qty += amt / px; p.cost += amt * (1 + fee); p.basis += amt; p.fills++; p.avg = p.basis / p.qty0(amt / px); };
+    const sell = (px, q) => { p.qty -= q; p.got += q * px * (1 - fee); };
+    let last = null, g = null;
+    for (let i = from; i < t.c.length; i++) {
+      if (gate && t.d[i] in gate) g = gate[t.d[i]];
+      if (p) {
+        let added = false;
+        while (p.t === 0 && p.fills < R.split) {
+          const lv = p.first * (1 - p.step * p.fills / 100);
+          if (t.l[i] > lv) break;
+          buy(Math.min(lv, t.h[i]), 1 / R.split); added = true;
+        }
+        const st = p.avg * (1 - p.stop / 100);
+        if (t.l[i] <= st) { sell(Math.min(st, t.h[i]), p.qty); close(i, '손절'); }
+        else if (!added) {
+          const unit = p.qtyAll / 3;
+          if (p.t === 0) { const lv = p.avg * (1 + R.t1 / 100); if (t.h[i] >= lv) { sell(Math.max(lv, t.l[i]), unit); p.t = 1; } }
+          if (p.t === 1) { const lv = p.avg * (1 + R.t2 / 100); if (t.h[i] >= lv) { sell(Math.max(lv, t.l[i]), unit); p.t = 2; } }
+          if (p.t > 0 && t.c[i] < x.m[20][i]) { sell(t.c[i], p.qty); close(i, '20일선 이탈'); }
+        }
+      } else if ((!R.gate || g) && entryOk(checks(t, x, i, R), R)) {
+        const b = bands(x, i, R);
+        p = { i, first: t.c[i], qty: 0, qtyAll: 0, basis: 0, cost: 0, got: 0, fills: 0, t: 0, stop: b.stop, step: b.step, avg: 0,
+          qty0(q) { this.qtyAll += q; return this.qtyAll; } };
+        buy(t.c[i], 1 / R.split);
+      }
+      days.push([t.d[i], cash + (p ? p.got + p.qty * t.c[i] * (1 - fee) - p.cost : 0)]);
+    }
+    if (p) last = { in: t.d[p.i], avg: p.avg, open: (p.got + p.qty * t.c[t.c.length - 1] * (1 - fee) - p.cost) };
+    return { trades, days, open: last };
+  }
+
+  // 여러 종목 합산. 종목마다 같은 금액(1)을 배정했다고 보고, 배정 금액 합계 대비 수익률을 낸다.
+  function backtest(list, spymId, R, warm = 120) {
+    const gate = gateMap(list.find(t => t.id === spymId).t || list.find(t => t.id === spymId));
+    const all = [], per = [], curve = {}, hold = {};
+    let n = 0, hp = 0, op = 0;
+    for (const t of list) {
+      if (t.c.length <= warm + 20) continue;
+      const x = t.x || (t.x = indicators(t)), r = runOne(t, x, gate, R, warm);
+      n++; const h = t.c[t.c.length - 1] / t.c[warm] - 1; hp += h;
+      all.push(...r.trades); if (r.open) op += r.open.open;
+      const pn = r.days[r.days.length - 1][1];
+      per.push({ id: t.id, name: t.name, n: r.trades.length, win: r.trades.filter(q => q.pnl > 0).length, pnl: pn * 100, hold: h * 100 });
+      r.days.forEach(([d, v]) => { (curve[d] = curve[d] || {})[t.id] = v; });
+      for (let i = warm; i < t.c.length; i++) (hold[t.d[i]] = hold[t.d[i]] || {})[t.id] = t.c[i] / t.c[warm] - 1;
+    }
+    const roll = m => { const cur = {}; return Object.keys(m).sort().map(d => { Object.assign(cur, m[d]); let s = 0; for (const k in cur) s += cur[k]; return [d, s / n * 100]; }); };
+    const dd = s => { let pk = 0, w = 0; for (const [, v] of s) { const e = 100 + v; pk = Math.max(pk, e, 100); w = Math.min(w, (e / pk - 1) * 100); } return w; };
+    const cv = roll(curve), hv = roll(hold), W = all.filter(q => q.pnl > 0), L = all.filter(q => q.pnl <= 0), avg = a => a.length ? a.reduce((s, q) => s + q.ret, 0) / a.length : 0;
+    const days = all.reduce((s, q) => s + q.hold, 0);
+    return {
+      n: all.length, tickers: n, win: all.length ? W.length / all.length * 100 : 0, avgWin: avg(W), avgLoss: avg(L), avgRet: avg(all),
+      total: cv.length ? cv[cv.length - 1][1] : 0, hold: hp / n * 100, dd: dd(cv), holdDd: dd(hv), stops: all.filter(q => q.why === '손절').length,
+      holdDays: all.length ? days / all.length : 0, curve: cv, holdCurve: hv, per, trades: all, from: cv[0] && cv[0][0], to: cv.length && cv[cv.length - 1][0]
+    };
+  }
+
+  const VARIANTS = [
+    ['base', '지금 기준', {}],
+    ['only5', '5일선만 보기', { gate: false, trend: 'none', align: false, rsi: false, brk: false }],
+    ['nogate', '시장 조건 빼기', { gate: false }],
+    ['align', '정배열 조건 더하기', { align: true }],
+    ['cloud', '추세를 구름으로 보기', { trend: 'cloud' }],
+    ['brk', '고점 돌파 뒤 눌림만', { brk: true }],
+    ['rsi', 'RSI 40~50 더하기', { rsi: true }],
+    ['once', '한 번에 매수', { split: 1 }],
+    ['stop5', '손절 -5%', { stop: 5 }]
+  ];
+
+  // 매매 기록 → 보유 현황(이동평균법). trades 는 한 종목 · 한 구분의 기록.
+  function position(trades) {
+    const s = [...trades].sort((a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 : (a.at || '') < (b.at || '') ? -1 : 1);
+    let q = 0, cost = 0, real = 0, realBase = 0, buys = 0, sells = 0, stop = null, step = null, start = null, first = null, bad = false; const done = [];
+    for (const t of s) {
+      if (t.side === 'buy') {
+        if (q <= 1e-9) { buys = 0; sells = 0; stop = t.stop ?? null; step = t.step ?? null; start = t.date; first = t.px; q = 0; cost = 0; }
+        q += t.qty; cost += t.qty * t.px; buys++;
+      } else {
+        if (t.qty > q + 1e-6) bad = true;
+        const u = Math.min(t.qty, q), avg = q > 0 ? cost / q : 0;
+        real += u * (t.px - avg); realBase += u * avg; done.push({ ...t, avg, pnl: u * (t.px - avg), ret: avg ? (t.px / avg - 1) * 100 : 0 });
+        cost -= u * avg; q -= u; sells++;
+        if (q <= 1e-9) { q = 0; cost = 0; }
+      }
+    }
+    return { qty: q, avg: q > 0 ? cost / q : 0, cost, real, realBase, buys, sells, stop, step, start, first, done, bad };
+  }
+
+  root.Engine = { DEFAULTS, VARIANTS, sma, indicators, checks, trendOk, entryOk, bands, gateMap, runOne, backtest, position };
+})(typeof window !== 'undefined' ? window : globalThis);
