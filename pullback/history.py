@@ -7,7 +7,8 @@ data/ohlcv.json 은 다른 도구가 읽으므로 건드리지 않는다.
 - o, h, l, c : 액면분할만 반영한 가격. 실제 체결 계산에 쓴다.
 - a          : 분할과 배당을 모두 반영한 종가(야후 adjclose). 배당 포함 수익 계산에 쓴다.
 - div, split : 날짜별 배당금과 분할 비율.
-- pay        : 배당락일별 실제 지급일. 못 구한 날짜는 비워 두고 index.json 의 noPay 에 적는다.
+  배당 지급일은 야후가 주지 않는다. 나스닥 배당 자료는 수집 서버의 접속을 막아 쓰지 못했다.
+  종목 파일에 pay {배당락일: 지급일} 을 넣으면 account.js 가 어림한 날 대신 쓴다.
 두 기준을 섞지 않도록, 야후에서 못 받은 종목은 다른 출처로 채우지 않고
 실패로 남긴다. 이전에 받은 파일이 있으면 그대로 둔다.
 
@@ -18,7 +19,7 @@ from zoneinfo import ZoneInfo
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
-from ohlcv import UA, WATCH, drop_partial, get  # noqa: E402
+from ohlcv import WATCH, drop_partial, get  # noqa: E402
 
 START = "2015-01-01"
 OUT = os.path.join(ROOT, "data", "history")
@@ -120,9 +121,9 @@ def ecb():
 
 
 def unlag(d, c):
-    """야후 환율 봉은 날짜보다 하루 앞선 값을 담고 있어, 다음 봉의 값을 그날 값으로 옮긴다.
-    유럽중앙은행 환율과 대조해 확인했고, 연도별 근거를 index.json 의 ecb.byYear 에 남긴다.
-    그대로 쓰면 그날 매매에 전날 환율이 적용된다."""
+    """야후 환율 일봉의 종가는 봉이 끝날 때가 아니라 시작할 때(런던 0시 무렵)의 값이다.
+    그래서 다음 봉의 값을 그날 끝의 값으로 옮긴다. 근거는 fx_check.py 가 보여준다.
+    옮긴 값은 미국장이 끝난 뒤 확정되므로, 그날 시가 체결에는 전날 값을 써야 한다(account.js)."""
     return d[:-1], c[1:]
 
 
@@ -154,24 +155,6 @@ def fx_evidence(res):
     return out
 
 
-def pay_dates(sym, etf):
-    """나스닥이 공개하는 배당 내역에서 {배당락일: 지급일}. 미국 종목만 있다."""
-    r = get(f"https://api.nasdaq.com/api/quote/{sym}/dividends?assetclass={'etf' if etf else 'stocks'}",
-            headers={**UA, "Accept": "application/json"})
-    if r.status_code != 200:
-        raise RuntimeError(f"HTTP {r.status_code}")
-    iso = lambda x: dt.datetime.strptime(x, "%m/%d/%Y").strftime("%Y-%m-%d")
-    out = {}
-    for e in (((r.json().get("data") or {}).get("dividends") or {}).get("rows") or []):
-        try:
-            ex, pay = iso(e["exOrEffDate"]), iso(e["paymentDate"])
-        except (KeyError, TypeError, ValueError):
-            continue
-        if ex >= START and pay >= ex:
-            out[ex] = pay
-    return dict(sorted(out.items()))
-
-
 def gap_by_year(series, ref):
     """연도별 평균 차이(%). series 는 {날짜: 값}."""
     y = {}
@@ -196,24 +179,17 @@ def main():
             bad, jump = check(rows)
             zero, low = thin(rows)
             cols = list(zip(*rows))
-            pay = {}
-            if div and ccy == "USD":
-                try:
-                    known = pay_dates(sym, sector in ("지수", "레버리지", "현금 · 금"))
-                    pay = {d: known[d] for d in div if d in known}
-                except Exception as e:
-                    index.setdefault("payFailed", {})[doc] = f"{type(e).__name__} {str(e)[:120]}"
             write(os.path.join(OUT, f"{doc}.json"),
                   {"id": doc, "sym": sym, "name": name, "ccy": ccy, "sector": sector,
                    "src": "yahoo", "since": SINCE.get(doc, rows[0][0]),
                    **{k: list(cols[i]) for i, k in enumerate("dohlcav")},
-                   "div": div, "pay": pay, "split": spl})
+                   "div": div, "split": spl})
             dates[doc] = (ccy, set(cols[0]), cols[0][0], cols[0][-1])
             index["tickers"][doc] = {
                 "sym": sym, "name": name, "ccy": ccy, "sector": sector,
                 "since": SINCE.get(doc, cols[0][0]),
                 "from": cols[0][0], "to": cols[0][-1], "n": len(rows),
-                "div": len(div), "noPay": [d for d in div if d not in pay], "split": spl, "empty": empty, "badRange": bad, "jump": jump,
+                "div": len(div), "split": spl, "empty": empty, "badRange": bad, "jump": jump,
                 "zeroVol": zero, "lowVol": low}
             print(f"ok   {doc:8s}{len(rows):5d}  {cols[0][0]} ~ {cols[0][-1]}")
         except Exception as e:

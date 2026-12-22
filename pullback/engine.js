@@ -102,7 +102,12 @@
     return o;
   }
 
+  // ── 기존 체결 방식(runOne, backtest). 비교용이다. 새 검증은 account.js 의 공통 체결 방식으로 한다 ──
+  // 신호 당일 종가와 장중 가격에 체결하고, 전체 현금 한도 · 환율 · 배당이 없다.
+  // 추가 매수선이나 손절선보다 낮게 시작한 날도 시가 대신 그날 고가 안에서 체결로 본다(시가가 없는 자료도 쓰기 때문).
+
   // 한 종목을 과거로 돌린다. 신호가 난 날 종가에 첫 매수를 했다고 본다.
+  // 국내 종가 시점에는 같은 날짜의 미국 종가가 없으므로 국내 종목(ccy 가 KRW)은 전날까지의 시장 조건을 쓴다.
   // 같은 날 손절선과 익절선이 모두 닿으면 손절을 먼저 친다(불리한 쪽).
   function runOne(t, x, gate, R, from) {
     const fee = R.fee / 100, trades = [], days = [];
@@ -114,9 +119,9 @@
     };
     const buy = (px, amt) => { p.qty += amt / px; p.cost += amt * (1 + fee); p.basis += amt; p.fills++; p.avg = p.basis / p.qty0(amt / px); };
     const sell = (px, q) => { p.qty -= q; p.got += q * px * (1 - fee); };
-    let last = null, g = null;
+    let last = null, g = null, k = 0; const gd = gate ? Object.keys(gate).sort() : [], kr = t.ccy === 'KRW';
     for (let i = from; i < t.c.length; i++) {
-      if (gate && t.d[i] in gate) g = gate[t.d[i]];
+      while (k < gd.length && (kr ? gd[k] < t.d[i] : gd[k] <= t.d[i])) g = gate[gd[k++]];
       if (p) {
         let added = false;
         while (p.t === 0 && p.fills < R.split) {
@@ -146,7 +151,9 @@
 
   // 여러 종목 합산. 종목마다 같은 금액(1)을 배정했다고 보고, 배정 금액 합계 대비 수익률을 낸다.
   function backtest(list, spymId, R, warm = 120) {
-    const gate = gateMap(list.find(t => t.id === spymId).t || list.find(t => t.id === spymId));
+    const market = list.find(t => t.id === spymId);
+    if (!market && R.gate) throw new Error(`시장 조건에 쓸 ${spymId} 시세가 없습니다`);
+    const gate = market ? gateMap(market) : null;
     const all = [], per = [], curve = {}, hold = {};
     let n = 0, hp = 0, op = 0;
     for (const t of list) {
@@ -161,11 +168,11 @@
     }
     const roll = m => { const cur = {}; return Object.keys(m).sort().map(d => { Object.assign(cur, m[d]); let s = 0; for (const k in cur) s += cur[k]; return [d, s / n * 100]; }); };
     const dd = s => { let pk = 0, w = 0; for (const [, v] of s) { const e = 100 + v; pk = Math.max(pk, e, 100); w = Math.min(w, (e / pk - 1) * 100); } return w; };
-    const cv = roll(curve), hv = roll(hold), W = all.filter(q => q.pnl > 0), L = all.filter(q => q.pnl <= 0), avg = a => a.length ? a.reduce((s, q) => s + q.ret, 0) / a.length : 0;
+    const cv = roll(curve), hv = roll(hold), W = all.filter(q => q.pnl > 1e-9 * q.cost), L = all.filter(q => q.pnl < -1e-9 * q.cost), avg = a => a.length ? a.reduce((s, q) => s + q.ret, 0) / a.length : 0;
     const days = all.reduce((s, q) => s + q.hold, 0);
     return {
       n: all.length, tickers: n, win: all.length ? W.length / all.length * 100 : 0, avgWin: avg(W), avgLoss: avg(L), avgRet: avg(all),
-      total: cv.length ? cv[cv.length - 1][1] : 0, hold: hp / n * 100, dd: dd(cv), holdDd: dd(hv), stops: all.filter(q => q.why === '손절').length,
+      total: cv.length ? cv[cv.length - 1][1] : 0, hold: n ? hp / n * 100 : 0, dd: dd(cv), holdDd: dd(hv), stops: all.filter(q => q.why === '손절').length,
       holdDays: all.length ? days / all.length : 0, curve: cv, holdCurve: hv, per, trades: all, from: cv[0] && cv[0][0], to: cv.length && cv[cv.length - 1][0]
     };
   }
@@ -184,7 +191,7 @@
 
   // 매매 기록 → 보유 현황(이동평균법). trades 는 한 종목 · 한 구분의 기록.
   function position(trades) {
-    const s = [...trades].sort((a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 : (a.at || '') < (b.at || '') ? -1 : 1);
+    const s = [...trades].sort((a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 : (a.at || '') < (b.at || '') ? -1 : (a.at || '') > (b.at || '') ? 1 : 0);
     let q = 0, cost = 0, real = 0, realBase = 0, buys = 0, sells = 0, stop = null, step = null, start = null, first = null, bad = false; const done = [];
     for (const t of s) {
       if (t.side === 'buy') {
