@@ -12,7 +12,7 @@ data/ohlcv.json 은 다른 도구가 읽으므로 건드리지 않는다.
 
 START 를 2015년으로 둔 것은 2016년 첫날부터 200일선을 쓰기 위해서다.
 """
-import csv, datetime as dt, io, json, os, sys, time
+import csv, datetime as dt, io, json, os, statistics, sys, time, zipfile
 from zoneinfo import ZoneInfo
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -22,6 +22,8 @@ from ohlcv import WATCH, drop_partial, get  # noqa: E402
 START = "2015-01-01"
 OUT = os.path.join(ROOT, "data", "history")
 EXTRA = [("QQQ", "QQQ", "QQQ", "USD", "지수")]      # 공통 검증 조건의 시장 지수
+# 스팩과 합병해 상장한 종목. 이 날짜 전의 가격은 합병 전 스팩의 것이라 검증에 쓰면 안 된다.
+SINCE = {"OKLO": "2024-05-10", "RKLB": "2021-08-25", "ASTS": "2021-04-07"}
 JUMP = 0.40        # 하루 변동이 이보다 크면 확인 대상으로 적는다
 FX_GAP = 0.02      # 두 환율 출처가 이보다 벌어지면 확인 대상으로 적는다
 
@@ -84,6 +86,15 @@ def check(rows):
     return bad, jump
 
 
+def thin(rows):
+    """거래량이 0인 날(야후가 앞 종가로 채운 봉, 거래정지)과 앞 20일 중앙값의 5%도 안 되는 날.
+    0인 날에는 체결됐다고 보면 안 된다."""
+    zero = [r[0] for r in rows if r[6] == 0]
+    low = [rows[i][0] for i in range(20, len(rows))
+           if 0 < rows[i][6] < 0.05 * statistics.median(r[6] for r in rows[i - 20:i])]
+    return zero, low
+
+
 def write(path, obj):
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
@@ -91,16 +102,18 @@ def write(path, obj):
     os.replace(tmp, path)
 
 
-def fred():
-    """미 연준 환율(뉴욕 정오). 야후 환율을 대조하는 데만 쓴다."""
-    r = get(f"https://fred.stlouisfed.org/graph/fredgraph.csv?id=DEXKOUS&cosd={START}")
+def ecb():
+    """유럽중앙은행 고시환율로 계산한 원/달러. 야후 환율을 대조하는 데만 쓴다."""
+    r = get("https://www.ecb.europa.eu/stats/eurofxref/eurofxref-hist.zip")
     if r.status_code != 200:
         raise RuntimeError(f"HTTP {r.status_code}")
+    z = zipfile.ZipFile(io.BytesIO(r.content))
     out = {}
-    for row in list(csv.reader(io.StringIO(r.text)))[1:]:
+    for row in csv.DictReader(io.StringIO(z.read(z.namelist()[0]).decode("utf-8"))):
         try:
-            out[row[0]] = float(row[1])
-        except (ValueError, IndexError):
+            if row["Date"] >= START:
+                out[row["Date"]] = float(row["KRW"]) / float(row["USD"])
+        except ValueError:
             continue
     return out
 
@@ -118,16 +131,20 @@ def main():
             if len(rows) < 15:
                 raise RuntimeError(f"일봉 {len(rows)}개뿐")
             bad, jump = check(rows)
+            zero, low = thin(rows)
             cols = list(zip(*rows))
             write(os.path.join(OUT, f"{doc}.json"),
                   {"id": doc, "sym": sym, "name": name, "ccy": ccy, "sector": sector,
-                   "src": "yahoo", **{k: list(cols[i]) for i, k in enumerate("dohlcav")},
+                   "src": "yahoo", "since": SINCE.get(doc, rows[0][0]),
+                   **{k: list(cols[i]) for i, k in enumerate("dohlcav")},
                    "div": div, "split": spl})
             dates[doc] = (ccy, set(cols[0]), cols[0][0], cols[0][-1])
             index["tickers"][doc] = {
                 "sym": sym, "name": name, "ccy": ccy, "sector": sector,
+                "since": SINCE.get(doc, cols[0][0]),
                 "from": cols[0][0], "to": cols[0][-1], "n": len(rows),
-                "div": len(div), "split": spl, "empty": empty, "badRange": bad, "jump": jump}
+                "div": len(div), "split": spl, "empty": empty, "badRange": bad, "jump": jump,
+                "zeroVol": zero, "lowVol": low}
             print(f"ok   {doc:8s}{len(rows):5d}  {cols[0][0]} ~ {cols[0][-1]}")
         except Exception as e:
             index["failed"][doc] = f"{type(e).__name__} {str(e)[:120]}"
@@ -145,22 +162,21 @@ def main():
         rows, _, _, empty = parse(yahoo("KRW=X"))
         today = now.astimezone(ZoneInfo("Europe/London")).strftime("%Y-%m-%d")
         rows = [r for r in rows if r[0] < today]            # 진행 중인 날은 버린다
-        bad, jump = check(rows)
         fx = {"d": [r[0] for r in rows], "c": [r[4] for r in rows]}
         write(os.path.join(OUT, "USDKRW.json"),
               {"id": "USDKRW", "sym": "KRW=X", "src": "yahoo", **fx})
         index["fx"] = {"from": fx["d"][0], "to": fx["d"][-1], "n": len(rows),
-                       "empty": empty, "badRange": bad, "jump": jump}
+                       "empty": empty}
         print(f"ok   USDKRW  {len(rows):5d}  {fx['d'][0]} ~ {fx['d'][-1]}")
         try:
-            f = fred()
+            f = ecb()
             both = [(d, c, f[d]) for d, c in zip(fx["d"], fx["c"]) if d in f]
-            index["fx"]["fred"] = {
+            index["fx"]["ecb"] = {
                 "n": len(both),
                 "avgGapPct": round(sum(abs(c / g - 1) for _, c, g in both) / len(both) * 100, 3),
-                "wide": [[d, c, g] for d, c, g in both if abs(c / g - 1) > FX_GAP]}
+                "wide": [[d, c, round(g, 2)] for d, c, g in both if abs(c / g - 1) > FX_GAP]}
         except Exception as e:
-            index["fx"]["fred"] = f"대조 실패: {type(e).__name__} {str(e)[:120]}"
+            index["fx"]["ecb"] = f"대조 실패: {type(e).__name__} {str(e)[:120]}"
     except Exception as e:
         index["failed"]["USDKRW"] = f"{type(e).__name__} {str(e)[:120]}"
         print(f"FAIL USDKRW {index['failed']['USDKRW']}", file=sys.stderr)
