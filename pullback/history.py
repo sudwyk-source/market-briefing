@@ -1,0 +1,174 @@
+#!/usr/bin/env python3
+"""검증용 장기 일봉과 원/달러 환율을 data/history/ 에 종목별 파일로 저장한다.
+
+data/ohlcv.json 은 다른 도구가 읽으므로 건드리지 않는다.
+
+가격 기준
+- o, h, l, c : 액면분할만 반영한 가격. 실제 체결 계산에 쓴다.
+- a          : 분할과 배당을 모두 반영한 종가(야후 adjclose). 배당 포함 수익 계산에 쓴다.
+- div, split : 날짜별 배당금과 분할 비율.
+두 기준을 섞지 않도록, 야후에서 못 받은 종목은 다른 출처로 채우지 않고
+실패로 남긴다. 이전에 받은 파일이 있으면 그대로 둔다.
+
+START 를 2015년으로 둔 것은 2016년 첫날부터 200일선을 쓰기 위해서다.
+"""
+import csv, datetime as dt, io, json, os, sys, time
+from zoneinfo import ZoneInfo
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+from ohlcv import WATCH, drop_partial, get  # noqa: E402
+
+START = "2015-01-01"
+OUT = os.path.join(ROOT, "data", "history")
+EXTRA = [("QQQ", "QQQ", "QQQ", "USD", "지수")]      # 공통 검증 조건의 시장 지수
+JUMP = 0.40        # 하루 변동이 이보다 크면 확인 대상으로 적는다
+FX_GAP = 0.02      # 두 환율 출처가 이보다 벌어지면 확인 대상으로 적는다
+
+
+def sig(x):
+    """유효숫자 7자리. 분할 반영으로 1달러 근처까지 내려간 옛 가격도 뭉개지지 않는다."""
+    return float(f"{float(x):.7g}")
+
+
+def yahoo(sym, tries=3):
+    p1 = int(dt.datetime.fromisoformat(START).replace(tzinfo=dt.timezone.utc).timestamp())
+    p2 = int(time.time()) + 86400
+    url = (f"https://query1.finance.yahoo.com/v8/finance/chart/{sym}"
+           f"?period1={p1}&period2={p2}&interval=1d&events=div%2Csplit")
+    for n in range(tries):
+        try:
+            r = get(url)
+            if r.status_code != 200:
+                raise RuntimeError(f"HTTP {r.status_code}")
+            return r.json()["chart"]["result"][0]
+        except Exception:
+            if n == tries - 1:
+                raise
+            time.sleep(3 * (n + 1))
+
+
+def parse(res):
+    """야후 응답 → (행 목록, 배당, 분할, 버린 빈 봉 날짜). 날짜는 거래소 현지 기준."""
+    meta = res["meta"]
+    if meta.get("dataGranularity") != "1d":
+        raise RuntimeError(f"일봉이 아님: {meta.get('dataGranularity')}")
+    tz = ZoneInfo(meta["exchangeTimezoneName"])
+    day = lambda t: dt.datetime.fromtimestamp(int(t), tz).strftime("%Y-%m-%d")
+    q = res["indicators"]["quote"][0]
+    adj = (res["indicators"].get("adjclose") or [{}])[0].get("adjclose") or q["close"]
+    rows, empty = {}, []
+    for i, t in enumerate(res["timestamp"]):
+        v = [q[k][i] for k in ("open", "high", "low", "close")] + [adj[i]]
+        if any(x is None or x <= 0 for x in v):
+            empty.append(day(t))
+            continue
+        # 같은 날짜가 두 번 오면(마지막 봉에서 생긴다) 뒤의 것을 쓴다
+        rows[day(t)] = (day(t), *map(sig, v), int(q["volume"][i] or 0))
+    ev = res.get("events") or {}
+    div = {day(e["date"]): sig(e["amount"]) for e in (ev.get("dividends") or {}).values()}
+    spl = {day(e["date"]): sig(e["numerator"] / e["denominator"])
+           for e in (ev.get("splits") or {}).values()}
+    return ([rows[d] for d in sorted(rows)], dict(sorted(div.items())),
+            dict(sorted(spl.items())), sorted(set(empty) - set(rows)))
+
+
+def check(rows):
+    """눈으로 확인할 날짜를 찾는다. 값은 고치지 않는다."""
+    bad, jump = [], []
+    for i, (d, o, h, l, c, _a, _v) in enumerate(rows):
+        if h < max(o, c) * 0.9999 or l > min(o, c) * 1.0001:
+            bad.append(d)
+        if i and abs(c / rows[i - 1][4] - 1) > JUMP:
+            jump.append([d, round((c / rows[i - 1][4] - 1) * 100, 1)])
+    return bad, jump
+
+
+def write(path, obj):
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(obj, f, separators=(",", ":"), ensure_ascii=False)
+    os.replace(tmp, path)
+
+
+def fred():
+    """미 연준 환율(뉴욕 정오). 야후 환율을 대조하는 데만 쓴다."""
+    r = get(f"https://fred.stlouisfed.org/graph/fredgraph.csv?id=DEXKOUS&cosd={START}")
+    if r.status_code != 200:
+        raise RuntimeError(f"HTTP {r.status_code}")
+    out = {}
+    for row in list(csv.reader(io.StringIO(r.text)))[1:]:
+        try:
+            out[row[0]] = float(row[1])
+        except (ValueError, IndexError):
+            continue
+    return out
+
+
+def main():
+    os.makedirs(OUT, exist_ok=True)
+    now = dt.datetime.now(dt.timezone.utc)
+    index = {"generated": now.isoformat(timespec="seconds"), "start": START,
+             "tickers": {}, "fx": None, "failed": {}}
+    dates = {}
+    for sym, doc, name, ccy, sector in WATCH + EXTRA:
+        try:
+            rows, div, spl, empty = parse(yahoo(sym))
+            rows = drop_partial(rows, ccy)
+            if len(rows) < 15:
+                raise RuntimeError(f"일봉 {len(rows)}개뿐")
+            bad, jump = check(rows)
+            cols = list(zip(*rows))
+            write(os.path.join(OUT, f"{doc}.json"),
+                  {"id": doc, "sym": sym, "name": name, "ccy": ccy, "sector": sector,
+                   "src": "yahoo", **{k: list(cols[i]) for i, k in enumerate("dohlcav")},
+                   "div": div, "split": spl})
+            dates[doc] = (ccy, set(cols[0]), cols[0][0], cols[0][-1])
+            index["tickers"][doc] = {
+                "sym": sym, "name": name, "ccy": ccy, "sector": sector,
+                "from": cols[0][0], "to": cols[0][-1], "n": len(rows),
+                "div": len(div), "split": spl, "empty": empty, "badRange": bad, "jump": jump}
+            print(f"ok   {doc:8s}{len(rows):5d}  {cols[0][0]} ~ {cols[0][-1]}")
+        except Exception as e:
+            index["failed"][doc] = f"{type(e).__name__} {str(e)[:120]}"
+            print(f"FAIL {doc:8s} {index['failed'][doc]}", file=sys.stderr)
+        time.sleep(0.4)
+
+    # 같은 통화의 기준 종목이 거래한 날인데 봉이 없는 날짜
+    for doc, (ccy, ds, first, last) in dates.items():
+        ref = dates.get("005930" if ccy == "KRW" else "SPY")
+        if ref:
+            index["tickers"][doc]["missing"] = sorted(
+                d for d in ref[1] - ds if first <= d <= last)
+
+    try:
+        rows, _, _, empty = parse(yahoo("KRW=X"))
+        today = now.astimezone(ZoneInfo("Europe/London")).strftime("%Y-%m-%d")
+        rows = [r for r in rows if r[0] < today]            # 진행 중인 날은 버린다
+        bad, jump = check(rows)
+        fx = {"d": [r[0] for r in rows], "c": [r[4] for r in rows]}
+        write(os.path.join(OUT, "USDKRW.json"),
+              {"id": "USDKRW", "sym": "KRW=X", "src": "yahoo", **fx})
+        index["fx"] = {"from": fx["d"][0], "to": fx["d"][-1], "n": len(rows),
+                       "empty": empty, "badRange": bad, "jump": jump}
+        print(f"ok   USDKRW  {len(rows):5d}  {fx['d'][0]} ~ {fx['d'][-1]}")
+        try:
+            f = fred()
+            both = [(d, c, f[d]) for d, c in zip(fx["d"], fx["c"]) if d in f]
+            index["fx"]["fred"] = {
+                "n": len(both),
+                "avgGapPct": round(sum(abs(c / g - 1) for _, c, g in both) / len(both) * 100, 3),
+                "wide": [[d, c, g] for d, c, g in both if abs(c / g - 1) > FX_GAP]}
+        except Exception as e:
+            index["fx"]["fred"] = f"대조 실패: {type(e).__name__} {str(e)[:120]}"
+    except Exception as e:
+        index["failed"]["USDKRW"] = f"{type(e).__name__} {str(e)[:120]}"
+        print(f"FAIL USDKRW {index['failed']['USDKRW']}", file=sys.stderr)
+
+    write(os.path.join(OUT, "index.json"), index)
+    print(f"\n{len(index['tickers'])}종목, 실패 {list(index['failed'])}")
+    return 1 if index["failed"] else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

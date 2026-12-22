@@ -1,0 +1,48 @@
+name: history-collect
+
+# 검증용 10년 일봉과 환율을 data/history/ 에 저장한다.
+# 자동 예약은 없다. 손으로 실행하거나, 작업 브랜치에서 수집 코드가 바뀌면 돈다.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["claude/**"]
+    paths:
+      - pullback/history.py
+      - .github/workflows/history-collect.yml
+
+permissions:
+  contents: write
+
+concurrency:
+  group: history-collect-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: deps
+        run: pip install requests
+
+      - name: 수집
+        run: python pullback/history.py
+
+      - name: 커밋
+        if: always()          # 일부 종목이 실패해도 받은 자료와 실패 기록은 남긴다
+        run: |
+          [ -d data/history ] || exit 0
+          git config user.name  "briefing-bot"
+          git config user.email "briefing-bot@users.noreply.github.com"
+          git add -A data/history
+          git diff --staged --quiet && exit 0
+          git commit -m "history $(TZ=Asia/Seoul date +%Y%m%d)"
+          git pull --rebase --autostash
+          git push
