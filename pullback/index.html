@@ -274,9 +274,8 @@ $('h-c').addEventListener('change',holdInfo);$('h-no').onclick=()=>$('hdlg').clo
 $('hf').addEventListener('submit',async e=>{e.preventDefault();const{b,rec,shown}=HO,t=T[b.tk],v=num($('h-px').value),why=$('h-why').value.trim();if(v!=null&&!(v>0)){$('h-i').textContent='가격을 다시 확인해 주세요.';return}if(!why){$('h-i').textContent='보유 이유를 한 문장으로 적어주세요. 적을 수 없으면 매도가 기준입니다.';$('h-why').focus();return}
  const same=$('h-px').value===shown,{id,sellPx,est,on,what,...h}={...b,why,ok:CK[b.level].map((q,k)=>!!document.querySelector(`[data-hc="${k}"]`).checked),at:rec?.at||new Date().toISOString()},w=same?HO.w:v==null?null:+(isW(t)?v/rate(t):v).toFixed(6);if(w!=null)h.what=w;
  if(await save('holds/'+(rec?.id||'h'+Date.now().toString(36)+Math.random().toString(36).slice(2,5)),h)){$('hdlg').close();say('기록했습니다')}else $('h-i').textContent='저장하지 못했습니다. 다시 눌러주세요.'});
-// 다음 거래일은 같은 시장의 다른 종목이 거래한 날로 안다. 한 종목의 시세만 빠져도 뒷날의 시가로 확정하지 않는다
-const nextOf=ccy=>{const a=[...new Set(Object.values(T).filter(t=>t.ccy===ccy).flatMap(t=>t.d))].sort();return d=>a.find(x=>x>d)||'9999-12-31'};
-const repOf=h=>T[h.tk]?E.holdReport(h,T[h.tk],byK(h.tk,h.kind),{next:nextOf(T[h.tk].ccy)}):{error:'시세가 없는 종목입니다'};
+// 다음 거래일은 거래소 달력으로 안다. 달력이 없는 기간이면 확정하지 않는다
+const repOf=h=>T[h.tk]?E.holdReport(h,T[h.tk],byK(h.tk,h.kind),{next:d=>E.nextOpen(T[h.tk].ccy,d)}):{error:'시세가 없는 종목입니다'};
 // 확정(다음 거래일 시가를 아는 것)과 임시(결정한 날 종가로 어림한 것)를 섞지 않는다
 function statHTML(L){const s=E.holdStats(L),c=m=>m.n?`<td>${m.better} / ${m.n}건</td><td class="${cl(m.avg)}">${pc(m.avg)}</td>`:'<td class="dim">-</td><td class="dim">-</td>';if(!E.HOLD_DAYS.some(k=>s.fixed.marks[k].n||s.temp.marks[k].n))return'';
  return`<div class="scroll" style="margin:10px 0 6px"><table><thead><tr><th>지난 뒤</th><th>확정: 보유가 나음</th><th>평균 차이</th><th>임시: 보유가 나음</th><th>평균 차이</th></tr></thead><tbody>${E.HOLD_DAYS.map(k=>`<tr><td>${k}거래일</td>${c(s.fixed.marks[k])}${c(s.temp.marks[k])}</tr>`).join('')}</tbody></table></div><p class="s dim">평균 차이는 매도대금을 현금으로 둔 것과의 차이를 산 금액으로 나눈 값입니다.${s.bad?` 계산하지 못한 기록 ${s.bad}건은 빠져 있습니다.`:''}</p>`}

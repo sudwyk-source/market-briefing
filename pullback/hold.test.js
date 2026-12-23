@@ -1,6 +1,8 @@
 // node pullback/hold.test.js      점검 · 최종 검토 뒤 계속 보유한 기록의 계산을 확인한다
 require('./engine.js');
-const assert = require('assert'), E = globalThis.Engine; let n = 0;
+// 10차부터 달력 없이 부르면 확정하지 않는다. 시험 자료의 달력을 기본으로 넘긴다. 통화가 있는 자료는 주말을 건너뛰고, 없는 자료는 날마다 거래일이다
+const RAW = globalThis.Engine, plus = (d, wk) => { do d = new Date(Date.parse(d + 'T00:00:00Z') + 864e5).toISOString().slice(0, 10); while (wk && [0, 6].includes(new Date(d + 'T00:00:00Z').getUTCDay())); return d; };
+const assert = require('assert'), E = { ...RAW, holdReport: (h, t, l, o = {}) => RAW.holdReport(h, t, l, { next: d => plus(d, !!t.ccy), ...o }) }; let n = 0;
 const test = (name, f) => { try { f(); n++; } catch (e) { console.error('실패: ' + name); throw e; } }, near = (a, b, e = 1e-9) => assert(Math.abs(a - b) <= e, `${a} != ${b}`);
 const day = i => new Date(Date.UTC(2020, 0, 1) + i * 864e5).toISOString().slice(0, 10), T = c => ({ d: c.map((_, i) => day(i)), c });
 const buy = (i, qty, px) => ({ side: 'buy', date: day(i), qty, px }), sell = (i, qty, px, at) => ({ side: 'sell', date: day(i), qty, px, at });
@@ -134,8 +136,8 @@ test('7차 ③. 거래일이 판단 기준일보다 늦으면 먼저 저장했�
 });
 test('7차 ③. 같은 날의 매매는 고유번호, 체결 시각, 저장 시각 순으로 가르고, 알 수 없으면 표시한다', () => {
   const s = { id: 'b', side: 'sell', date: '2020-01-03', qty: 10, px: 91, at: '2020-01-04T05:00:00Z' }, big = [{ ...GB[0], qty: 20 }], go = (x, h = {}, q = 10) => { const r = E.holdReport({ ...G, qty: q, ...h }, W(2, C), [...big, { ...s, ...x }]); return r.error ? 'x' : [r.left, r.unsure]; };
-  assert.deepStrictEqual(go({}, { ids: ['b'] }), [1, 0]); assert.deepStrictEqual(go({ tm: '15:59' }), [1, 0]); assert.deepStrictEqual(go({ tm: '17:30' }, {}, 20), [.5, 0]);         // 정규장 마감(16:00) 뒤의 매도는 결정한 뒤다
-  assert.deepStrictEqual(go({}, {}, 20), [.5, 1]); assert.deepStrictEqual(go({ at: undefined }), [1, 1]); assert.deepStrictEqual(go({ at: '2020-01-03T21:00:00Z' }), [1, 0]);
+  assert.deepStrictEqual(go({}, { ids: ['b'] }), [1, 1]); assert.deepStrictEqual(go({ tm: '15:59' }, { ids: ['b'] }), [1, 0]); assert.deepStrictEqual(go({ tm: '15:59' }), [1, 0]); assert.deepStrictEqual(go({ tm: '17:30' }, {}, 20), [.5, 0]);         // 정규장 마감(16:00) 뒤의 매도는 결정한 뒤다
+  assert.deepStrictEqual(go({}, {}, 20), [.5, 1]); assert.deepStrictEqual(go({ at: undefined }), [1, 1]); assert.deepStrictEqual(go({ at: '2020-01-03T21:00:00Z' }), [1, 1]);      // 10차: 저장 시각이나 고유번호는 체결 시각이 아니다
   const kr = E.holdReport({ ...G, qty: 20 }, { ...W(2, C), ccy: 'KRW' }, [...big, { ...s, tm: '15:40' }]); assert.strictEqual(kr.left, .5);
 });
 test('7차 ③. 미국 주식의 거래일은 한국 날짜가 아니라 미국 날짜다. 서머타임도 따른다', () => {
@@ -200,7 +202,65 @@ test('9차 4-6. 순서를 알 수 없는 매매가 낀 결과는 확정으로 �
   assert(/고유번호/.test(go([s({ tm: '10:00' }), s({ tm: '17:00', px: 80 })], { ids: ['s'] }).error));
 });
 test('9차 ⑦. 조기 폐장일과 지연 마감일에는 그날의 마감 시각으로 결정 앞뒤를 가른다. 달력 파일과 같은 값이다', () => {
-  assert.deepStrictEqual(E.SPECIAL, cal.hours); assert.deepStrictEqual([E.closeOf('USD', '2026-12-24'), E.closeOf('USD', '2026-12-23'), E.closeOf('KRW', '2026-11-19'), E.closeOf('KRW', '2026-11-20')], ['13:00', '16:00', '16:30', '15:30']);
+  assert.deepStrictEqual(E.SPECIAL, cal.hours); assert.deepStrictEqual([E.OFF, E.CAL], [{ USD: cal.USD, KRW: cal.KRW }, { from: cal.from, to: cal.to }]);
+  assert.deepStrictEqual([E.nextOpen('USD', '2026-12-24'), E.nextOpen('KRW', '2026-12-30'), E.nextOpen('USD', '2027-12-31'), E.nextOpen('USD', '2020-01-03')], ['2026-12-28', '2027-01-04', null, null]); assert.deepStrictEqual([E.closeOf('USD', '2026-12-24'), E.closeOf('USD', '2026-12-23'), E.closeOf('KRW', '2026-11-19'), E.closeOf('KRW', '2026-11-20')], ['13:00', '16:00', '16:30', '15:30']);
   const q = (ccy, date, tm) => E.heldOn({ date }, [{ side: 'buy', date, tm, qty: 1, px: 1 }], ccy).qty; assert.deepStrictEqual([q('USD', '2026-12-24', '13:00'), q('USD', '2026-12-24', '14:00'), q('USD', '2026-12-23', '14:00'), q('KRW', '2026-11-19', '16:20'), q('KRW', '2026-11-20', '16:20')], [1, 0, 1, 1, 0]);
+});
+
+// ── GPT 9차 지적의 회귀 시험 (10차에 고침) ──
+const S1 = { id: 'x', side: 'sell', date: '2020-01-06', qty: 10, px: 88, tm: '10:00', at: '2020-01-06T15:00:00Z' }, B1 = { id: 'y', side: 'buy', date: '2020-01-06', qty: 10, px: 87, at: '2020-01-06T16:00:00Z' };
+const perms = l => l.length < 2 ? [l] : l.flatMap((v, i) => perms([...l.slice(0, i), ...l.slice(i + 1)]).map(r => [v, ...r])), brief = r => [r.left, r.end, r.sure, r.unsure], P8 = W(8, C, { o: C });
+test('10차 5-1. 체결 시각이 없으면 저장 시각이 앞서도 순서 불명이다. 수량은 어림하고 확정 통계에서 뺀다', () => {
+  const s = { id: 'x', side: 'sell', date: '2020-01-03', qty: 2, px: 91, at: '2020-01-03T21:00:00Z' }, h = { ...G, qty: 8 }, go = (x, k = {}) => E.holdReport({ ...h, ...k }, P8, [...GB, { ...s, ...x }]);
+  assert.strictEqual(E.heldOn(h, [...GB, s], 'USD').qty, 8); for (const r of [go({}), go({}, { ids: ['x'] })]) { assert.deepStrictEqual([r.fixed, r.sure, r.unsure, r.left, r.doubt], [true, false, 1, 1, ['2020-01-03']]); assert.deepStrictEqual([E.holdStats([r]).fixed.n, E.holdStats([r]).temp.n], [0, 1]); }
+  const t = go({ tm: '15:00' }); assert.deepStrictEqual([t.sure, t.unsure], [true, 0]);                                   // 시각을 적으면 확정이다
+});
+test('10차 5-2. 결정에 든 매도가 마감 뒤 체결로 고쳐지면 원래 결정은 그대로 두고 실제 시각으로 본 수량을 알린다', () => {
+  const s = { id: 'x', side: 'sell', date: '2020-01-03', qty: 2, px: 91, tm: '17:00', at: '2020-01-03T21:00:00Z' }, h = { ...G, qty: 8, ids: ['x'] }, l = [...GB, s], r = E.holdReport(h, P8, l);
+  assert.deepStrictEqual([r.error, r.sure, r.clash.was, r.clash.qty, r.clash.ids, r.clash.dates], [undefined, false, 8, 10, [], ['2020-01-03 17:00']]); assert.strictEqual(h.qty, 8); near(r.now.pnl, 8 * (84 - 100));
+  const { qty, avg, ids } = E.heldOn(h, l, 'USD'), q = E.holdReport({ ...h, qty, avg, ids }, P8, l); assert.deepStrictEqual([q.clash, q.sure, q.left], [null, true, .8]);      // 사용자가 받아들이면 그 매도는 결정 뒤의 일부 매도가 된다
+  assert.strictEqual(E.holdReport(h, P8, [...GB, { ...s, tm: '15:59' }]).clash, null);
+});
+test('10차 5-3. 같은 체결 시각의 매수와 매도는 고유번호로 순서를 정하지 않는다. 순번이나 초를 적으면 정해진다', () => {
+  const go = (x, y, bx = {}, sx = {}) => { const p = E.position([{ id: '0', side: 'buy', date: day(0), qty: 1, px: 100, tm: '10:00' }, { id: x, side: 'buy', date: day(1), qty: 1, px: 200, tm: '10:00', ...bx }, { id: y, side: 'sell', date: day(1), qty: 1, px: 150, tm: '10:00', ...sx }]); return [p.real, p.doubt]; };
+  assert.deepStrictEqual(go('a', 'b'), go('b', 'a')); assert.deepStrictEqual(go('a', 'b')[1], [day(1)]); assert.deepStrictEqual(go('a', 'b', { seq: 1 }, { seq: 2 }), [0, []]); assert.deepStrictEqual(go('a', 'b', { seq: 2 }, { seq: 1 }), [50, []]);
+  assert.deepStrictEqual(go('a', 'b', { tm: '10:00:40' }, { tm: '10:00:05' }), [50, []]); assert.deepStrictEqual(go('b', 'a', { tm: '10:00:05' }, { tm: '10:00:40' }), [0, []]); assert.deepStrictEqual(go('a', 'b', { tm: '10:00:05' }, { tm: '10:00:05' })[1], [day(1)]);
+  assert.deepStrictEqual(go('a', 'b', { tm: '10:00:40' })[1], [day(1)]);                                                  // 한쪽에만 초가 있으면 알 수 없다
+  assert.deepStrictEqual(go('a', 'b', { tm: '09:00', seq: 2 }, { tm: '11:00', seq: 1 }), [0, [day(1)]]);                  // 순번과 시각이 어긋나면 시각을 따르고 알린다
+  assert.deepStrictEqual(go('a', 'b', { tm: '', seq: 2 }, { tm: '11:00', seq: 1 }), [50, []]); assert.deepStrictEqual(go('a', 'b', { seq: 1 }, { seq: 1 })[1], [day(1)]);
+  const h = { ...G, date: '2020-01-03' }, tie = E.holdReport(h, P8, [...GB, { ...S1, qty: 5 }, { ...B1, qty: 5, tm: '10:00' }]); assert.deepStrictEqual([tie.sure, tie.unsure, tie.doubt], [false, 1, ['2020-01-06']]);
+});
+test('10차 5-4. 전량 매도 뒤 재매수: 기존 보유분은 0%이고 추적을 끝낸다. 재매수 시각이 없으면 확정하지 않는다', () => {
+  const l = [...GB, S1, B1], r = E.holdReport(G, P8, l); assert.deepStrictEqual(brief(r), [0, '2020-01-06', false, 1]); assert.strictEqual(E.order(l).at(-1).id, 'y');
+  assert.deepStrictEqual(brief(E.holdReport(G, P8, [...GB, S1, { ...B1, tm: '11:00' }])), [0, '2020-01-06', true, 0]); assert.deepStrictEqual(brief(E.holdReport(G, P8, [...GB, S1, { ...B1, tm: '09:40' }])), [.5, null, true, 0]);
+  assert.strictEqual(E.position([...GB, S1, { ...B1, tm: '11:00' }]).start, '2020-01-06');                                 // 재매수는 새 보유다. 앞의 보유 결정은 여기에 이어지지 않는다
+  near(r.now.pnl, -120); const later = E.holdReport(G, P8, [...GB, S1, { ...B1, tm: '11:00' }, { ...S1, id: 'z', date: '2020-01-07', px: 10, tm: '' }, { ...B1, id: 'w', date: '2020-01-07', at: '2020-01-07T10:00:00Z' }]); assert.deepStrictEqual(brief(later), [0, '2020-01-06', true, 0]); near(later.now.pnl, -120);     // 끝난 뒤의 매매는 앞의 결과를 흔들지 않는다
+});
+test('10차 5-4. 부분 매도 뒤 재매수, 여러 번 반복, 같은 시각: 장부와 같은 순서로 따라간다', () => {
+  const x = (id, side, d, tm, qty, k = {}) => ({ id, side, date: d, tm, qty, px: 88, at: d + 'T20:00:00Z', ...k }), d1 = '2020-01-06', d2 = '2020-01-07', go = l => brief(E.holdReport(G, P8, [...GB, ...l]));
+  assert.deepStrictEqual(go([x('1', 'sell', d1, '10:00', 4), x('2', 'buy', d1, '11:00', 4)]), [.6, null, true, 0]); assert.deepStrictEqual(go([x('1', 'sell', d1, '10:00', 4), x('2', 'buy', d1, '09:40', 10)]).slice(0, 3), [.8, null, true]);
+  const rep = go([x('1', 'sell', d1, '10:00', 5), x('2', 'buy', d1, '11:00', 5), x('3', 'sell', d1, '12:00', 5), x('4', 'buy', d2, '10:00', 5), x('5', 'sell', d2, '11:00', 5)]); near(rep[0], .125); assert.deepStrictEqual(rep.slice(1), [null, true, 0]);
+  assert.deepStrictEqual(go([x('1', 'sell', d1, '10:00', 10), x('2', 'buy', d1, '11:00', 10), x('3', 'sell', d1, '12:00', 10), x('4', 'buy', d1, '13:00', 10)]), [0, d1, true, 0]);
+  assert.deepStrictEqual(go([x('1', 'sell', d1, '10:00', 10), x('2', 'buy', d1, '10:00', 10)]).slice(2), [false, 1]); assert.deepStrictEqual(go([x('1', 'sell', d1, '10:00', 10, { seq: 1 }), x('2', 'buy', d1, '10:00', 10, { seq: 2 })]), [0, d1, true, 0]);
+});
+test('10차 5-4. 무작위 매매 300묶음: 시각이 모두 있으면 손으로 따라간 값과 같고, 넣은 순서와 고유번호를 바꿔도 같다', () => {
+  let z = 7; const rnd = k => (z = z * 48271 % 2147483647) % k; for (let t = 0; t < 300; t++) {
+    const l = []; let q = 10, left = 1; for (const d of ['2020-01-06', '2020-01-07', '2020-01-08']) for (let i = 0, m = rnd(4); i < m; i++) { const buy = !(q > 0) || rnd(2), k = buy ? 1 + rnd(9) : 1 + rnd(q); if (!buy) left *= 1 - k / q; q += buy ? k : -k; l.push({ id: 'i' + rnd(1e6), side: buy ? 'buy' : 'sell', date: d, tm: `1${i}:00`, qty: k, px: 80 + rnd(20) }); }
+    if (new Set(l.map(x => x.id)).size < l.length) continue; const a = E.holdReport(G, P8, [...GB, ...l]), r = E.holdReport(G, P8, [...l.map((x, i) => ({ ...x, id: 'r' + (99 - i) })).reverse(), ...GB]); near(a.left, left < 1e-6 ? 0 : left); assert.strictEqual(a.sure, true); assert.deepStrictEqual(brief(r), brief(a)); near(r.now.pnl, a.now.pnl); near(E.position([...GB, ...l]).qty, q);
+  }
+});
+test('10차 5-3. 무작위 하루 매매: 확실하다고 한 날은 가능한 모든 순서에서 결과가 같다', () => {
+  let z = 11; const rnd = k => (z = z * 48271 % 2147483647) % k; let open = 0; for (let t = 0; t < 400; t++) {
+    const l = [...Array(2 + rnd(2))].map((_, i) => ({ id: 'k' + rnd(1e6) + i, side: rnd(2) ? 'buy' : 'sell', date: day(1), qty: 1 + rnd(3), px: 90 + rnd(20), tm: ['', '10:00', '11:00', '10:00:20'][rnd(4)], at: String(rnd(3)), ...(rnd(2) ? { seq: 1 + rnd(4) } : {}) })), base = { id: '0', side: 'buy', date: day(0), qty: 20, px: 100, tm: '10:00' }, p = E.position([base, ...l]);
+    for (const o of perms(l)) { const q = E.position([base, ...o.map((x, i) => ({ ...x, id: 'n' + i }))]); near(q.real, p.real); assert.deepStrictEqual(q.doubt, p.doubt); }
+    if (p.doubt.length) { open++; continue; } const timed = o => o.every((x, i) => o.slice(0, i).every(y => !x.tm || !y.tm || y.tm.slice(0, 5) <= x.tm.slice(0, 5))), real = o => { let q = 20, c = 2000, r = 0; for (const x of o) if (x.side === 'buy') { q += x.qty; c += x.qty * x.px; } else { const a = c / q; r += x.qty * (x.px - a); c -= x.qty * a; q -= x.qty; } return r; };
+    const full = l.every(x => x.seq) && new Set(l.map(x => x.seq)).size === l.length, ok = perms(l).filter(o => timed(o) && (!full || o.every((x, i) => !i || o[i - 1].seq < x.seq)) && (full || o.every((x, i) => o.slice(0, i).every(y => !(x.tm && y.tm && x.tm.slice(0, 5) === y.tm.slice(0, 5) && x.seq && y.seq && y.seq > x.seq && l.filter(w => w.tm.slice(0, 5) === x.tm.slice(0, 5)).every(w => w.seq)))))); for (const o of ok) near(real(o), p.real, 1e-6);
+  } assert(open > 50 && open < 350, String(open));
+});
+test('10차 5-5. 달력 없이 부르면 확정하지 않는다. 달력이 있으면 휴장은 건너뛰고 시세 누락은 임시로 둔다', () => {
+  const t = { ccy: 'USD', d: ['2020-01-02', '2020-01-03', '2020-01-07'], c: [100, 90, 88], o: [100, 90, 88] }, a = RAW.holdReport(G, t, GB), b = E.holdReport(G, t, GB); assert.deepStrictEqual([a.fixed, a.sure, a.noCal, a.sellPx, RAW.holdStats([a]).fixed.n], [false, false, true, 90, 0]); assert.deepStrictEqual([b.fixed, b.noCal, b.gap, b.sellPx], [false, false, '2020-01-06', 90]);
+  const off = E.holdReport(G, t, GB, { next: d => d === '2020-01-03' ? '2020-01-07' : plus(d, true) }); assert.deepStrictEqual([off.fixed, off.gap, off.sellPx], [true, null, 88]);           // 1월 6일이 휴장일이었다면 7일 시가가 맞다
+  assert.deepStrictEqual([E.holdReport(G, t, GB, { next: d => E.nextOpen('USD', d) }).noCal], [true]);              // 달력에 없는 기간
+  const full = W(4, C, { o: C }); assert.strictEqual(RAW.holdReport(G, full, GB).sure, false); near(RAW.holdReport(G, full, GB, { div: [['2020-01-06', 2]], tax: 0 }).sell.pnl, -100);
 });
 console.log(`시험 ${n}개 모두 통과`);
