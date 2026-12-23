@@ -201,10 +201,10 @@
 
   // 매매 기록 → 보유 현황(이동평균법). trades 는 한 종목 · 한 구분의 기록.
   // 매수 기록의 k 는 회차(0부터), want 는 그 회차의 예정 금액(원), miss 는 덜 산 이유다. 같은 회차를 나눠 사도 buys 는 한 번으로 센다.
-  // 거래일, 체결 시각(tm), 저장한 시각(at) 순으로 늘어놓는다
+  // 거래일과 체결 시각(tm) 순으로 늘어놓는다. 자세한 규칙은 order 에 있다
   // k 가 없는 기록은 한 번에 한 회차로 본다. rounds 의 rest 는 덜 산 금액이고, 한 번이라도 팔면 지운다.
   function position(trades) {
-    const s = [...trades].sort(byTime);
+    const s = order(trades);
     let q = 0, cost = 0, real = 0, realBase = 0, buys = 0, sells = 0, stop = null, step = null, start = null, first = null, bad = false, rounds = []; const done = [];
     for (const t of s) {
       if (t.side === 'buy') {
@@ -230,27 +230,51 @@
   const lossLevel = (ret, stop, check) => ret <= -stop + 1e-9 ? 'final' : ret <= -check + 1e-9 ? 'check' : null;
 
   // 시장별 거래일과 정규장 마감. 미국 주식은 미국 거래일로 적는다(한국 시각으로는 다음 날 새벽일 수 있다)
+  // SPECIAL 은 평소와 다른 날의 [여는 시각, 닫는 시각]. data/closed-days.json 의 hours 와 같은 값이다(hold.test.js 에서 맞춰 본다)
+  const SPECIAL = {
+    USD: {'2025-07-03': ['09:30', '13:00'], '2025-11-28': ['09:30', '13:00'], '2025-12-24': ['09:30', '13:00'], '2026-11-27': ['09:30', '13:00'], '2026-12-24': ['09:30', '13:00'], '2027-11-26': ['09:30', '13:00']},
+    KRW: {'2025-01-02': ['10:00', '15:30'], '2025-11-13': ['10:00', '16:30'], '2026-01-02': ['10:00', '15:30'], '2026-11-19': ['10:00', '16:30'], '2027-01-04': ['10:00', '15:30'], '2027-11-18': ['10:00', '16:30']}
+  };
   const ZONE = { KRW: ['Asia/Seoul', '15:30'], USD: ['America/New_York', '16:00'] };
   function tradeDay(ccy, at) {
     const o = {}; for (const { type, value } of new Intl.DateTimeFormat('en-US', { timeZone: (ZONE[ccy] || ZONE.USD)[0], hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }).formatToParts(at ? new Date(at) : new Date())) o[type] = value;
     return { date: `${o.year}-${o.month}-${o.day}`, time: `${o.hour}:${o.minute}` };
   }
 
+  const closeOf = (ccy, day) => SPECIAL[ccy]?.[day]?.[1] || (ZONE[ccy] || ZONE.USD)[1];
+
+  // 매매 기록을 일어난 순서로 늘어놓는다. 넣은 순서가 달라도 결과가 같다.
+  // 같은 날이면 체결 시각 순이고, 체결 시각이 없는 기록은 저장한 시각으로 그 사이에 끼운다.
+  // 그렇게 해서 가진 것보다 많이 판 순서가 되면, 시각이 없는 매수를 앞에 두고 시각이 없는 매도를 뒤에 둔다
+  function order(list) {
+    const str = v => String(v ?? ''), by = k => (a, b) => str(a[k]) < str(b[k]) ? -1 : str(a[k]) > str(b[k]) ? 1 : 0, days = {}, out = []; let q = 0;
+    const run = l => { let n = q, ok = true; for (const x of l) if (x.side === 'buy') n += x.qty; else { if (x.qty > n + 1e-6) ok = false; n = Math.max(0, n - x.qty); } return { n, ok }; };
+    for (const x of list) (days[x.date] = days[x.date] || []).push(x);
+    for (const d of Object.keys(days).sort()) {
+      const g = days[d].sort((a, b) => by('at')(a, b) || by('id')(a, b)), set = g.filter(x => x.tm).sort(by('tm')), free = g.filter(x => !x.tm); let l = [...set];
+      for (const x of free) { let i = 0; l.forEach((y, k) => { if (str(y.at) <= str(x.at)) i = k + 1; }); l.splice(i, 0, x); }
+      if (free.length && !run(l).ok) { const m = [...free.filter(x => x.side === 'buy'), ...set, ...free.filter(x => x.side !== 'buy')]; if (run(m).ok) l = m; }
+      q = run(l).n; out.push(...l);
+    }
+    return out;
+  }
+
   // h = {date 판단 기준일(그날 종가를 보고 결정), ref 그날 종가, qty, avg, fee 비용 %, at 기록을 저장한 시각, ids 결정에 들어간 거래의 고유번호, what 시험해 볼 매도 가격, snap?}
   //     예전 기록의 {est:false, sellPx}(직접 넣은 가격)도 what 으로 본다
   // t = 시세 {ccy, d, c, l?, o?}. trades = 같은 종목 · 같은 구분의 매매 기록 {id, side, date 거래일, tm 체결 시각(그 시장의 HH:MM), at 저장 시각, px, qty, fx}
-  // opt = {asof 평가 기준일(없으면 시세의 마지막 날), fx {d,c} 환율, div [[배당락일, 1주당 금액]], tax 배당 세율 %}
+  // opt = {asof 평가 기준일(없으면 시세의 마지막 날), next(날짜) 그 시장의 다음 거래일을 돌려주는 함수, fx {d,c} 환율, div [[배당락일, 1주당 금액]], tax 배당 세율 %}
   // 평가 기준일 뒤의 시세, 저장해 둔 종가와 시가, 매매 기록, 환율, 배당은 쓰지 않는다. 뒤의 매매 기록은 later 에 건수만 센다
+  // next 가 있으면 달력의 다음 거래일 시가가 있을 때만 확정으로 본다. 그날 시세가 빠졌으면 뒷날의 시가를 대신 쓰지 않고 임시로 둔다. 5 · 20 · 60 · 120거래일도 달력으로 센다
   // 결정할 때의 수량만 따라간다. 그 뒤에 더 산 수량은 넣지 않고, 일부를 팔면 보유 수량 가운데 판 비율만큼 판 것으로 본다
   // 금액은 종목 통화이고 매수 비용은 없다. 원화로 본 값은 won 에 따로 둔다. 아직 지나지 않은 기간은 값 없이 남은 거래일만 돌려준다
   // snap 에는 결과가 아니라 결정한 날부터의 종가 · 저가와 다음 거래일 시가(o)를 그 날짜(od)와 함께 둔다. 비용이나 매매 기록을 고쳐도 늘 처음부터 다시 계산하기 위해서다
   const splitErr = '액면분할 등으로 과거 가격이 바뀌어 비교할 수 없습니다', far = (a, b) => !(Math.abs(a / b - 1) <= .02), num = v => typeof v === 'number' && v > 0 && v < Infinity;
-  function holdSeries(h, T, asof) {
+  function holdSeries(h, T, asof, next) {
     if (!T.d.length || T.d.at(-1) < h.date) return { error: '결정한 날의 시세가 없습니다' };
     if (asof < h.date) return { error: '평가 기준일이 결정한 날보다 앞섭니다' };
     const m = T.d.filter(d => d <= asof).length, t = { d: T.d.slice(0, m), c: T.c.slice(0, m), l: T.l ? T.l.slice(0, m) : T.d.slice(0, m).map(() => null), o: T.o ? T.o.slice(0, m) : [] };
     const at = t.d.indexOf(h.date), s = h.snap, keep = (d, c, l, k, cut) => {
-      const o = k >= 0 && num(t.o[k]) && t.d[k] === d[1] ? t.o[k] : s && s.od === d[1] && num(s.o) ? s.o : null;      // 다음 거래일 시가. 저장해 둔 시가는 날짜가 맞을 때만 쓴다
+      const o = next && d[1] !== next ? null : k >= 0 && num(t.o[k]) && t.d[k] === d[1] && T.v?.[k] !== 0 ? t.o[k] : s && s.od === d[1] && num(s.o) ? s.o : null;      // 다음 거래일 시가. 저장해 둔 시가는 날짜가 맞을 때만 쓰고, 거래가 없던 날의 시가는 쓰지 않는다
       return { d, c, l: l.map(v => num(v) ? v : null), o, cut: !!cut };
     };
     if (at >= 0) return far(t.c[at], h.ref) ? { error: splitErr } : keep(t.d.slice(at), t.c.slice(at), t.l.slice(at), at + 1);
@@ -262,13 +286,13 @@
     if (k < 0) return keep(d, c, l, t.d.indexOf(d[1]), t.d.length > 0 || d.at(-1) < asof);           // 저장한 종가와 지금 시세 사이가 비었다. 저장한 날까지만 계산한다
     return far(t.c[k], c.at(-1)) ? { error: splitErr } : keep([...d, ...t.d.slice(k + 1)], [...c, ...t.c.slice(k + 1)], [...l, ...t.l.slice(k + 1)], n > 1 ? t.d.indexOf(d[1]) : k + 1);
   }
-  const byTime = (a, b) => a.date !== b.date ? a.date < b.date ? -1 : 1 : a.tm && b.tm && a.tm !== b.tm ? a.tm < b.tm ? -1 : 1 : (a.at || '') < (b.at || '') ? -1 : (a.at || '') > (b.at || '') ? 1 : 0;
   // 판단 기준일 종가보다 앞선 거래인가. 거래일이 먼저이고 저장 시각은 거래일을 바꾸지 못한다.
-  // 같은 날이면 고유번호, 체결 시각, 저장 시각 순으로 가른다. 저장 시각으로만 가른 매매는 실제 순서를 알 수 없어 표시한다(unsure)
+  // 같은 날이면 고유번호, 체결 시각, 저장 시각 순으로 가른다. 저장 시각으로만 가른 매매와, 결정에 들어갔는데 체결 시각은 마감 뒤인 매매는 실제 순서를 알 수 없어 표시한다(unsure)
   function sideOf(h, x, ccy) {
     if (x.date !== h.date) return { pre: x.date < h.date };
-    if (x.id != null && h.ids?.includes(x.id)) return { pre: true };
-    if (/^\d\d:\d\d/.test(x.tm || '')) return { pre: x.tm.slice(0, 5) <= (ZONE[ccy] || ZONE.USD)[1] };
+    const timed = /^\d\d:\d\d/.test(x.tm || ''), early = timed && x.tm.slice(0, 5) <= closeOf(ccy, x.date);
+    if (x.id != null && h.ids?.includes(x.id)) return { pre: true, unsure: timed && !early };
+    if (timed) return { pre: early };
     const pre = !(h.at && (x.at || '') > h.at); return { pre, unsure: !(pre && h.at && x.at) };
   }
   // 판단 기준일 종가 시점의 보유. 화면에서 보유 결정을 새로 적을 때 쓴다
@@ -276,12 +300,13 @@
   function holdReport(h, t, trades, opt = {}) {
     const f = 1 - (h.fee ?? DEFAULTS.fee) / 100, typed = h.what ?? (h.est === false ? h.sellPx : null);
     if (!(h.qty > 0 && h.avg > 0 && h.ref > 0 && f > 0 && f <= 1) || (h.sellPx != null && !num(h.sellPx)) || (typed != null && !num(typed))) return { error: '기록의 가격이나 수량, 비용이 잘못됐습니다' };
-    const S = holdSeries(h, t, opt.asof || t.d.at(-1) || h.date); if (S.error) return { error: S.error };
+    const seenId = new Set(), twin = trades.find(x => x.id != null && (seenId.has(x.id) || !seenId.add(x.id))); if (twin) return { error: `고유번호가 같은 매매 기록이 둘 있어(${twin.date}) 어느 것이 결정에 들어갔는지 알 수 없습니다. 하나를 지우고 다시 적어주세요` };
+    const want = opt.next ? opt.next(h.date) : null, S = holdSeries(h, t, opt.asof || t.d.at(-1) || h.date, want); if (S.error) return { error: S.error };
     const { d, c, l } = S, n = d.length, seen = n - 1, asof = d[seen], cls = trades.map(x => ({ x, ...sideOf(h, x, t.ccy) }));
-    const pre = position(cls.filter(q => q.pre).map(q => q.x)), post = cls.filter(q => !q.pre).map(q => q.x).sort(byTime), unsure = cls.filter(q => q.unsure).length;
+    const pre = position(cls.filter(q => q.pre).map(q => q.x)), post = order(cls.filter(q => !q.pre).map(q => q.x)), unsure = cls.filter(q => q.unsure).length;
     if (!(Math.abs(pre.qty / h.qty - 1) <= 1e-6) || !(Math.abs(pre.avg / h.avg - 1) <= 1e-4)) return { error: '결정하기 전의 매매 기록이 바뀌어 수량이나 평단이 맞지 않습니다', fix: pre.qty > 0 ? { qty: pre.qty, avg: pre.avg } : null, unsure };
     // 매도 가정 가격은 시세에 있는 다음 거래일 시가다. 그날이 오기 전이거나 시가 자료가 없으면 결정한 날 종가로 어림한 임시 결과다
-    const fixed = seen >= 1 && num(S.o), sellPx = fixed ? S.o : h.ref;
+    const gap = seen >= 1 && want != null && d[1] !== want ? want : null, fixed = seen >= 1 && num(S.o), sellPx = fixed ? S.o : h.ref, day1 = d[gap ? 0 : Math.min(1, seen)];
     const sold = [];                                                       // 판 기록 [{d, x, part 그때까지 남은 것 가운데 판 비율, left 남은 비율}]
     let left = 1, q = pre.qty;
     for (const x of post) {
@@ -291,17 +316,19 @@
       const was = left; left *= 1 - part; if (left < 1e-6) left = 0; sold.push({ d: x.date, x, qty: h.qty * was * part, left });
     }
     const leftAt = day => { const s = sold.filter(x => x.d <= day).at(-1); return s ? s.left : 1; }, end = left ? null : sold.at(-1).d;
-    // 결정한 뒤의 배당. 배당락일 전날까지 들고 있던 수량만큼, 세금을 빼고 배당락일에 받은 것으로 본다
-    const tax = 1 - (opt.tax ?? (t.ccy === 'KRW' ? 15.4 : 15)) / 100, divs = (opt.div || []).filter(([x, v]) => x > h.date && x <= asof && num(v)).map(([x, v]) => { const g = sold.filter(q => q.d < x).at(-1); return { d: x, amt: h.qty * (g ? g.left : 1) * v * tax }; }).filter(x => x.amt > 0);
+    // 결정한 뒤의 배당. 다음 거래일이 배당락일이면 그날 시가에 팔아도 배당을 받는다(ex). 결정한 날 종가로 어림할 때는 그 가격에 배당이 들어 있어 더하지 않는다
+    // 배당락일 전날까지 들고 있던 수량만큼, 세금을 빼고 배당락일에 받은 것으로 본다
+    const tax = 1 - (opt.tax ?? (t.ccy === 'KRW' ? 15.4 : 15)) / 100, paid = (opt.div || []).filter(([x, v]) => x > h.date && x <= asof && num(v)), ex = day1 > h.date ? paid.filter(([x]) => x <= day1).reduce((s, [, v]) => s + h.qty * v * tax, 0) : 0, divs = paid.map(([x, v]) => { const g = sold.filter(q => q.d < x).at(-1); return { d: x, amt: h.qty * (g ? g.left : 1) * v * tax }; }).filter(x => x.amt > 0);
     const rate = opt.fx && t.ccy !== 'KRW' ? day => { let r = null; for (let i = 0; i < opt.fx.d.length && opt.fx.d[i] <= day; i++) if (num(opt.fx.c[i])) r = opt.fx.c[i]; return r; } : t.ccy === 'KRW' ? () => 1 : () => null;
     // 한 통화로 본 결과 묶음. r(날짜, 거래) 는 그 통화로 바꾸는 값이다
-    const view = (base, r, px) => {
-      const cash = h.qty * px * f * r(d[Math.min(1, seen)]);
+    const view = (base, r, px, held = fixed) => {
+      const cash = (h.qty * px * f + (held ? ex : 0)) * r(day1);
       // 그날까지의 자산 = 누적 순매도대금 + 받은 배당 + 남은 수량의 평가 금액
       const value = i => sold.reduce((s, x) => x.d <= d[i] ? s + x.qty * x.x.px * f * r(x.d, x.x) : s, 0) + divs.reduce((s, x) => x.d <= d[i] ? s + x.amt * r(x.d) : s, 0) + h.qty * leftAt(d[i]) * c[i] * f * r(d[i]);
       return { base, cash, value, sell: { pnl: cash - base, ret: (cash / base - 1) * 100, cash }, out: i => { const v = value(i); return { d: d[i], c: c[i], move: (c[i] / h.ref - 1) * 100, pnl: v - base, ret: (v / base - 1) * 100, diff: v - cash, gain: (v - cash) / base * 100 }; } };
     };
-    const marksOf = V => { const m = {}; for (const k of HOLD_DAYS) m[k] = seen >= k ? V.out(k) : S.cut ? null : { wait: k - seen }; return m; };
+    const passed = opt.next ? (() => { let k = 0; for (let q = want; q <= asof; q = opt.next(q)) k++; return k; })() : seen, nth = k => { if (!opt.next) return k; let q = h.date; for (let i = 0; i < k; i++) q = opt.next(q); return d.indexOf(q); };
+    const marksOf = V => { const m = {}; for (const k of HOLD_DAYS) { const i = passed >= k ? nth(k) : -1; m[k] = passed >= k ? i > 0 ? V.out(i) : null : S.cut ? null : { wait: k - passed }; } return m; };
     const base = h.qty * h.avg, V = view(base, () => 1, sellPx), { value } = V, start = h.qty * h.ref * f;
     // 가장 낮았던 종가(low)와 장중 저가(dip), 가장 줄어든 자산(loss), 주가가 평단을 되찾은 날(price), 실제 투자원금을 되찾은 날(back). 다 팔았으면 판 날까지만 본다
     let low = null, dip = null, loss = null, price = null, back = null, days = 0, blank = 0;
@@ -317,8 +344,8 @@
     if (t.ccy === 'KRW' || (opt.fx && buys.every(x => num(x.fx)) && num(rate(h.date)))) {
       const k = position(buys.map(x => ({ ...x, px: x.px * (t.ccy === 'KRW' ? 1 : x.fx), fx: 1 }))), W = view(h.qty * k.avg, (day, x) => x && num(x.fx) && t.ccy !== 'KRW' ? x.fx : rate(day), sellPx); won = { sell: W.sell, now: W.out(seen), marks: marksOf(W) };
     }
-    let what = null; if (typed != null) { const W = view(base, () => 1, typed); what = { px: typed, sell: W.sell, now: W.out(seen), marks: marksOf(W) }; }
-    return { asof, fixed, noOpen: seen >= 1 && !fixed, sellPx, sell: V.sell, now, left, end, later: post.filter(x => x.date > asof).length, unsure, days, marks: marksOf(V), cut: S.cut,
+    let what = null; if (typed != null) { const W = view(base, () => 1, typed, true); what = { px: typed, sell: W.sell, now: W.out(seen), marks: marksOf(W) }; }
+    return { asof, fixed, sure: fixed && !unsure, gap, noOpen: seen >= 1 && !fixed, sellPx, sell: V.sell, now, left, end, later: post.filter(x => x.date > asof).length, unsure, days, marks: marksOf(V), cut: S.cut,
       drop: low ? Math.min(0, (low.c / h.ref - 1) * 100) : null, low, dipDrop: dip ? Math.min(0, (dip.l / h.ref - 1) * 100) : null, dip, blank,
       // 결정한 날의 평가 금액에서 자산이 가장 많이 줄었던 비율. 일부 판 돈은 현금으로 남아 있으므로 더 줄지 않는다
       loss: loss ? Math.min(0, loss.v) : null, lossAt: loss && loss.v < 0 ? loss.d : null, price, back, div: divs.reduce((s, x) => s + x.amt, 0),
@@ -342,11 +369,11 @@
     if (hurt.length && !bad) why.push(`${hurt.map(q => q.name).join(', ')} 계산 기간에 빠진 날이 있습니다`); if (thin.length && !bad) why.push(`거래일이 모자라 ${thin.map(q => q.name).join(', ')} 계산이 안 됩니다`);
     return { state: bad ? 'bad' : why.length ? 'warn' : 'ok', why, last, late, miss: gone, items };
   }
-  // 여러 기록의 통계. 확정과 임시를 섞지 않고, 계산하지 못한 기록은 건수만 센다. gain 은 매도대금을 현금으로 둔 것과의 차이를 산 금액으로 나눈 %다
+  // 여러 기록의 통계. 확정과 임시를 섞지 않고, 체결 순서를 알 수 없는 매매가 낀 기록은 임시로 센다. 계산하지 못한 기록은 건수만 센다. gain 은 매도대금을 현금으로 둔 것과의 차이를 산 금액으로 나눈 %다
   function holdStats(list) {
     const ok = list.filter(r => !r.error), part = L => Object.fromEntries(HOLD_DAYS.map(k => { const g = L.map(r => r.marks[k]).filter(m => m && !m.wait).map(m => m.gain); return [k, { n: g.length, better: g.filter(v => v > 0).length, avg: g.length ? g.reduce((s, v) => s + v, 0) / g.length : null }]; }));
-    const F = ok.filter(r => r.fixed), T = ok.filter(r => !r.fixed); return { fixed: { n: F.length, marks: part(F) }, temp: { n: T.length, marks: part(T) }, bad: list.length - ok.length };
+    const F = ok.filter(r => r.sure), T = ok.filter(r => !r.sure); return { fixed: { n: F.length, marks: part(F) }, temp: { n: T.length, marks: part(T) }, bad: list.length - ok.length };
   }
 
-  root.Engine = { DEFAULTS, VARIANTS, MIN, HOLD_DAYS, checkMin, minBuy, sma, indicators, checks, trendOk, entryOk, bands, gateMap, runOne, backtest, position, lossLevel, tradeDay, heldOn, holdReport, holdStats, quality };
+  root.Engine = { DEFAULTS, VARIANTS, MIN, HOLD_DAYS, checkMin, minBuy, sma, indicators, checks, trendOk, entryOk, bands, gateMap, runOne, backtest, position, lossLevel, tradeDay, closeOf, SPECIAL, order, heldOn, holdReport, holdStats, quality };
 })(typeof window !== 'undefined' ? window : globalThis);
