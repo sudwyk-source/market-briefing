@@ -104,12 +104,18 @@ def ohlcv_yahoo(sym):
     for i, t in enumerate(ts):
         o = (q.get("open") or [None] * len(ts))[i]
         h, l, c, v = q["high"][i], q["low"][i], q["close"][i], q["volume"][i]
-        if c is None or h is None or l is None:
-            continue                      # 거래 정지일 등 빈 칸은 버린다
         d = dt.datetime.fromtimestamp(t, dt.timezone.utc).strftime("%Y-%m-%d")
+        if c is None or h is None or l is None:
+            if i >= len(ts) - 3:          # 최근 봉이 비어 있으면 기록에 남긴다
+                m = res.get("meta") or {}
+                print(f"빈 봉 {sym} {d} 시 {o} 고 {h} 저 {l} 종 {c} 량 {v} 현재가 {m.get('regularMarketPrice')} 시각 {m.get('regularMarketTime')} 고 {m.get('regularMarketDayHigh')} 저 {m.get('regularMarketDayLow')} 량 {m.get('regularMarketVolume')} 마지막 봉 {ts[-1]}")
+            continue                      # 거래 정지일 등 빈 칸은 버린다
         rows.append((d, r2(h), r2(l), r2(c), int(v or 0), r2(o) if o and o > 0 else None))
     if len(rows) < 15:
         raise RuntimeError(f"too few rows: {len(rows)}")
+    if sym == BENCH:
+        m = res.get("meta") or {}
+        print(f"야후 {sym} 봉 {len(ts)}개, 마지막 봉 {dt.datetime.fromtimestamp(ts[-1], dt.timezone.utc):%Y-%m-%d %H:%M}, 현재가 {m.get('regularMarketPrice')}, 시각 {m.get('regularMarketTime')}")
     ev = (res.get("events") or {}).get("dividends") or {}
     div = {dt.datetime.fromtimestamp(int(e["date"]), dt.timezone.utc).strftime("%Y-%m-%d"): round(float(e["amount"]), 6)
            for e in ev.values()}
