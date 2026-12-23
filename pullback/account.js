@@ -124,7 +124,8 @@
   // 덜 산 금액 rest[{k,amt,why}], 회당 예산 unit(비용 포함), 익절 단계 took 이 있다
   function simulate(list, fx, strat, options) {
     const O = { ...OPTIONS, ...options }, fee = O.fee / 100, rate = fxTable(fx), min = E.checkMin(O.min), EPS = 1e-9;
-    const cal = {}, first = list.map(t => t.d[0]).filter(Boolean).sort()[0]; for (const t of list) if (O.calendar?.[t.ccy]) cal[t.ccy] ??= new Set(O.calendar[t.ccy].filter(d => d >= first));
+    // 달력은 원본 봉(거래량 0 포함)이 시작한 날부터 쓴다. 첫 정상 거래일부터 쓰면 처음부터 멈춰 있던 종목의 정지 일수가 빠진다
+    const cal = {}, first = list.map(t => t.days[0]).filter(Boolean).sort()[0]; for (const t of list) if (O.calendar?.[t.ccy]) cal[t.ccy] ??= new Set(O.calendar[t.ccy].filter(d => d >= first));
     const days = [...new Set([...list.flatMap(t => t.end ? [...t.d, t.end.d] : t.d), ...Object.values(cal).flatMap(s => [...s])])].sort().filter(d => (!O.from || d >= O.from) && (!O.to || d <= O.to));
     const pos = new Map(), orders = new Map(), last = new Map(), trades = [], fills = [], curve = [], marks = [], due = [], missed = [], idle = new Map(), halts = [];
     let cash = O.start, peak = O.start, hit = 0, fees = 0, divs = 0, divFx = 0, divEst = 0, divN = 0, divEstN = 0, short = 0, full = 0, used = 0;

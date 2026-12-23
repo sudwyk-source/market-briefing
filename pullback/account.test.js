@@ -443,4 +443,11 @@ test('6차 ④. 2022년까지 국내 종목의 거래량 0인 날은 모두 휴�
     assert.strictEqual(box.flat().length, zero.length, f.id); for (const d of GAP.absent.KRW) assert(!f.d.includes(d)); assert.deepStrictEqual([...A.prep(f).miss], GAP.missing[f.id]);
   }
 });
+test('7차 ⑤. 첫날부터 멈춰 있던 종목도 시장이 열린 날부터 정지 일수를 센다', () => {
+  const d = ['2020-01-02', '2020-01-03', '2020-01-06', '2020-01-07', '2020-01-08', '2020-01-09', '2020-01-10'], f = d.map(() => 10), go = (v, o = {}) => A.hold([A.prep({ id: 'a', name: 'a', ccy: 'KRW', sector: '', d, o: f, h: f, l: f, c: f, v })], fx, { fee: 0, calendar: { KRW: d }, ...o });
+  const r = go([0, 0, 0, 0, 0, 9, 9]); assert.strictEqual(r.fills.length, 0); assert.deepStrictEqual(r.missed.map(q => [q.d, q.why]), [['2020-01-08', '거래 정지']]); near(r.curve.at(-1)[1], r.start);
+  assert.deepStrictEqual(go([0, 0, 0, 0, 9, 9, 9]).fills.map(q => q.d), ['2020-01-08']);                                                       // 4거래일 멈춘 것은 재개된 날 산다
+  assert.deepStrictEqual(go([0, 0, 0, 0, 0, 9, 9], { calendar: { KRW: d.filter(x => x !== '2020-01-06') } }).fills.map(q => q.d), ['2020-01-09']);      // 휴장일은 세지 않는다
+  assert.deepStrictEqual(go([0, 0, 0, 0, 0, 9, 9], { from: '2020-01-03' }).fills.map(q => q.d), ['2020-01-09']);                                  // 기간 앞의 정지는 세지 않는다
+});
 console.log(`시험 ${count}개 모두 통과`);
