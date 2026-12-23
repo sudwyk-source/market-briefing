@@ -5,6 +5,10 @@ collect.py 의 시세 수집과 같은 출처(야후 차트 API, 실패 시 stoo
 미너비니 추세 판정에는 200일 이동평균과 52주 고저가 필요하므로
 거래일 400개(약 19개월)를 남긴다.
 
+종목마다 d · h · l · c · v 에 더해 시가 o, 배당 div {배당락일: 1주당 금액}, 장중에 수집했으면
+아직 확정되지 않은 가격 live {d, px, at} 를 담는다. 파일 끝의 fx 는 원/달러 환율 {d, c} 이다.
+시가를 받지 못한 날은 null 로 둔다. 다른 값으로 채우지 않는다.
+
 결과 파일은 raw.githubusercontent.com 으로 공개된다.
 아티팩트 페이지는 외부 주소에 접속할 수 없으므로(CSP),
 예약 작업이 이 파일을 받아 스캐너의 저장소로 옮긴다.
@@ -89,7 +93,7 @@ def r2(x):
 
 def ohlcv_yahoo(sym):
     url = ("https://query1.finance.yahoo.com/v8/finance/chart/"
-           f"{sym}?range=2y&interval=1d")
+           f"{sym}?range=2y&interval=1d&events=div%2Csplit")
     r = get(url)
     if r.status_code != 200:
         raise RuntimeError(f"HTTP {r.status_code}")
@@ -98,14 +102,18 @@ def ohlcv_yahoo(sym):
     q = res["indicators"]["quote"][0]
     rows = []
     for i, t in enumerate(ts):
+        o = (q.get("open") or [None] * len(ts))[i]
         h, l, c, v = q["high"][i], q["low"][i], q["close"][i], q["volume"][i]
         if c is None or h is None or l is None:
             continue                      # 거래 정지일 등 빈 칸은 버린다
         d = dt.datetime.fromtimestamp(t, dt.timezone.utc).strftime("%Y-%m-%d")
-        rows.append((d, r2(h), r2(l), r2(c), int(v or 0)))
+        rows.append((d, r2(h), r2(l), r2(c), int(v or 0), r2(o) if o and o > 0 else None))
     if len(rows) < 15:
         raise RuntimeError(f"too few rows: {len(rows)}")
-    return rows
+    ev = (res.get("events") or {}).get("dividends") or {}
+    div = {dt.datetime.fromtimestamp(int(e["date"]), dt.timezone.utc).strftime("%Y-%m-%d"): round(float(e["amount"]), 6)
+           for e in ev.values()}
+    return rows, {"div": dict(sorted(div.items())), "at": (res.get("meta") or {}).get("regularMarketTime")}
 
 
 def ohlcv_stooq(sym):
@@ -120,10 +128,27 @@ def ohlcv_stooq(sym):
         if len(p) < 6:
             continue
         try:
-            rows.append((p[0], r2(p[2]), r2(p[3]), r2(p[4]), int(float(p[5]))))
+            rows.append((p[0], r2(p[2]), r2(p[3]), r2(p[4]), int(float(p[5])), r2(p[1])))
         except ValueError:
             continue
-    return rows
+    return rows, {"div": None, "at": None}      # stooq 는 배당을 주지 않는다. 없음(0)이 아니라 모름이다
+
+
+def fx_yahoo():
+    """원/달러 환율. 봉의 종가가 실제로는 앞 평일 끝의 값이라 history.py 와 같은 규칙으로 옮긴다."""
+    from pullback.history import unlag
+    r = get("https://query1.finance.yahoo.com/v8/finance/chart/KRW=X?range=2y&interval=1d")
+    if r.status_code != 200:
+        raise RuntimeError(f"HTTP {r.status_code}")
+    res, tz = r.json()["chart"]["result"][0], ZoneInfo("Europe/London")
+    q, today, raw = res["indicators"]["quote"][0], dt.datetime.now(tz).strftime("%Y-%m-%d"), {}
+    for t, o, c in zip(res["timestamp"], q["open"], q["close"]):
+        d = dt.datetime.fromtimestamp(t, tz).strftime("%Y-%m-%d")
+        x = o if d == today else c              # 진행 중인 봉의 종가는 지금 값이다. 봉이 시작한 값(앞 평일 끝의 값)만 쓴다
+        if x and x > 0 and d <= today and d not in raw:
+            raw[d] = round(float(x), 2)
+    d, c = unlag(list(raw), list(raw.values()))
+    return {"d": d[-KEEP:], "c": c[-KEEP:]}
 
 
 def drop_partial(rows, ccy):
@@ -150,9 +175,9 @@ def fetch(sym):
     last = None
     for fn in (ohlcv_yahoo, ohlcv_stooq):
         try:
-            rows = fn(sym)
+            rows, more = fn(sym)
             if rows:
-                return rows[-KEEP:], fn.__name__
+                return rows[-KEEP:], more, fn.__name__
         except Exception as e:
             last = e
     raise RuntimeError(f"{sym}: {type(last).__name__} {str(last)[:80]}")
@@ -163,8 +188,8 @@ def main():
            "keep": KEEP, "bench": BENCH, "tickers": {}, "failed": []}
     for sym, doc_id, name, ccy, sector in watchlist():
         try:
-            rows, src = fetch(sym)
-            rows = drop_partial(rows, ccy)
+            got, more, src = fetch(sym)
+            rows = drop_partial(got, ccy)
             out["tickers"][doc_id] = {
                 "sym": sym, "name": name, "ccy": ccy, "sector": sector,
                 "src": src.replace("ohlcv_", ""),
@@ -173,12 +198,23 @@ def main():
                 "l": [r[2] for r in rows],
                 "c": [r[3] for r in rows],
                 "v": [r[4] for r in rows],
+                "o": [r[5] for r in rows],
+                "div": None if more["div"] is None else {d: a for d, a in more["div"].items() if d >= rows[0][0]},
             }
+            if len(rows) < len(got):            # 장이 열려 있어 버린 봉. 확정 종가와 섞지 않는다
+                out["tickers"][doc_id]["live"] = {"d": got[-1][0], "px": got[-1][3], "at": more["at"]}
             print(f"ok   {doc_id:8s} {len(rows):4d}d  {rows[-1][0]}  {ccy}  {sector}  {src}")
         except Exception as e:
             out["failed"].append(doc_id)
             print(f"FAIL {doc_id:8s} {e}", file=sys.stderr)
         time.sleep(0.2)
+
+    try:
+        out["fx"] = fx_yahoo()
+        print(f"ok   KRW=X    {len(out['fx']['d']):4d}d  {out['fx']['d'][-1]}")
+    except Exception as e:
+        out["fx"] = None
+        print(f"FAIL KRW=X    {type(e).__name__} {str(e)[:80]}", file=sys.stderr)
 
     days = [t["d"][-1] for t in out["tickers"].values() if t["d"]]
     out["tradingDay"] = max(days) if days else None
@@ -187,11 +223,12 @@ def main():
         print("수집된 종목이 너무 적어 파일을 쓰지 않는다", file=sys.stderr)
         return 1
 
-    os.makedirs("data", exist_ok=True)
-    with open("data/ohlcv.json", "w", encoding="utf-8") as f:
+    path = os.environ.get("OUT") or "data/ohlcv.json"
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
         json.dump(out, f, separators=(",", ":"), ensure_ascii=False)
-    size = os.path.getsize("data/ohlcv.json")
-    print(f"\ndata/ohlcv.json  {size/1024:.0f}KB  "
+    size = os.path.getsize(path)
+    print(f"\n{path}  {size/1024:.0f}KB  "
           f"{len(out['tickers'])}종목  거래일 {out['tradingDay']}  실패 {out['failed']}")
     return 0
 

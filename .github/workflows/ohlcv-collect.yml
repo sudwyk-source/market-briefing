@@ -37,6 +37,8 @@ jobs:
         env:
           # collect.py 와 같은 Secret 을 쓴다. 비어 있으면 기본 목록.
           WATCHLIST: ${{ secrets.WATCHLIST }}
+          # 작업 브랜치에서 돌리면 다른 파일에 쓴다. main 이 매일 고치는 ohlcv.json 과 부딪히지 않게 하기 위해서다
+          OUT: ${{ github.ref_name == 'main' && 'data/ohlcv.json' || 'data/ohlcv-pilot.json' }}
         run: python ohlcv.py
 
       - name: 커밋
