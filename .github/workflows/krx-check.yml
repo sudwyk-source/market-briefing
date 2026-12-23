@@ -7,7 +7,7 @@ on:
   push:
     branches: ["claude/**"]
     paths:
-      - pullback/krx_check.py
+      - pullback/krx_source.py
       - .github/workflows/krx-check.yml
 
 permissions:
@@ -24,11 +24,13 @@ jobs:
           python-version: "3.12"
       - run: pip install requests
       - run: python pullback/krx_check.py
+        if: github.event_name == 'workflow_dispatch'
+      - run: python pullback/krx_source.py      # 보완본 38건을 다른 출처와 견준다
       - name: 커밋
         run: |
           git config user.name  "briefing-bot"
           git config user.email "briefing-bot@users.noreply.github.com"
-          git add data/history/KRXCHECK.json
+          git add data/history/KRXCHECK.json data/history/KRXSOURCE.json
           git diff --staged --quiet && exit 0
           git commit -m "krx-check $(TZ=Asia/Seoul date +%Y%m%d)"
           git pull --rebase --autostash
