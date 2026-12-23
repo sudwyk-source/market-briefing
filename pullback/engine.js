@@ -18,6 +18,16 @@
     fee: 0.1             // 매수 · 매도 각각의 비용 %
   };
 
+  // 최소 매수금액. 기본은 예정 매수금액의 1%, 0이면 제한이 없다. 화면(실제 · 가상 따로)과 계좌 계산이 함께 쓴다
+  const MIN = { type: 'pct', value: 1 };
+  function checkMin(m) {
+    m = m || MIN;
+    if (!['pct', 'krw'].includes(m.type) || typeof m.value !== 'number' || !(m.value >= 0 && m.value < Infinity) || (m.type === 'pct' && m.value > 100)) throw new Error('최소 매수금액 설정이 잘못됐습니다');
+    return m;
+  }
+  // 예정 매수금액 want 인 주문에서 이보다 적게 살 수 있으면 사지 않는다
+  const minBuy = (m, want) => m.type === 'krw' ? m.value : want * m.value / 100;
+
   const sma = (a, n) => {
     const out = new Array(a.length).fill(null); let s = 0;
     for (let i = 0; i < a.length; i++) {
@@ -190,13 +200,17 @@
   ];
 
   // 매매 기록 → 보유 현황(이동평균법). trades 는 한 종목 · 한 구분의 기록.
+  // 매수 기록의 k 는 회차(0부터), want 는 그 회차의 예정 금액(원), miss 는 덜 산 이유다. 같은 회차를 나눠 사도 buys 는 한 번으로 센다.
+  // k 가 없는 기록은 한 번에 한 회차로 본다. rounds 의 rest 는 덜 산 금액이고, 한 번이라도 팔면 지운다.
   function position(trades) {
     const s = [...trades].sort((a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 : (a.at || '') < (b.at || '') ? -1 : (a.at || '') > (b.at || '') ? 1 : 0);
-    let q = 0, cost = 0, real = 0, realBase = 0, buys = 0, sells = 0, stop = null, step = null, start = null, first = null, bad = false; const done = [];
+    let q = 0, cost = 0, real = 0, realBase = 0, buys = 0, sells = 0, stop = null, step = null, start = null, first = null, bad = false, rounds = []; const done = [];
     for (const t of s) {
       if (t.side === 'buy') {
-        if (q <= 1e-9) { buys = 0; sells = 0; stop = t.stop ?? null; step = t.step ?? null; start = t.date; first = t.px; q = 0; cost = 0; }
-        q += t.qty; cost += t.qty * t.px; buys++;
+        if (q <= 1e-9) { buys = 0; sells = 0; stop = t.stop ?? null; step = t.step ?? null; start = t.date; first = t.px; q = 0; cost = 0; rounds = []; }
+        q += t.qty; cost += t.qty * t.px;
+        const k = t.k ?? Math.max(-1, ...rounds.map(x => x.k)) + 1; let x = rounds.find(x => x.k === k); if (!x) rounds.push(x = { k, amt: 0, want: null, why: null });
+        x.amt += t.qty * t.px * (t.fx || 1); x.want = x.want ?? t.want ?? null; x.why = t.miss || null; buys = rounds.length;
       } else {
         if (t.qty > q + 1e-6) bad = true;
         const u = Math.min(t.qty, q), avg = q > 0 ? cost / q : 0;
@@ -205,8 +219,9 @@
         if (q <= 1e-9) { q = 0; cost = 0; }
       }
     }
-    return { qty: q, avg: q > 0 ? cost / q : 0, cost, real, realBase, buys, sells, stop, step, start, first, done, bad };
+    for (const x of rounds) { x.rest = x.want && !sells ? Math.max(0, x.want - x.amt) : 0; if (x.rest < Math.max(1, x.want * .001)) x.rest = 0; }
+    return { rounds: q > 0 ? rounds.sort((a, b) => a.k - b.k) : [], qty: q, avg: q > 0 ? cost / q : 0, cost, real, realBase, buys, sells, stop, step, start, first, done, bad };
   }
 
-  root.Engine = { DEFAULTS, VARIANTS, sma, indicators, checks, trendOk, entryOk, bands, gateMap, runOne, backtest, position };
+  root.Engine = { DEFAULTS, VARIANTS, MIN, checkMin, minBuy, sma, indicators, checks, trendOk, entryOk, bands, gateMap, runOne, backtest, position };
 })(typeof window !== 'undefined' ? window : globalThis);
