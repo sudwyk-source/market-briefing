@@ -4,6 +4,7 @@ ohlcv.py(수집)와 pilot_feed.py(저장 전 확인)가 함께 쓴다. 시범판
 시각은 모두 그 시장의 시간대로 적혀 있고, 돌려주는 값은 시간대가 붙은 시각이라 서머타임이 저절로 반영된다.
 """
 import datetime as dt, json, os
+from decimal import Decimal
 from zoneinfo import ZoneInfo
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -57,3 +58,11 @@ def expiring(now, cal=None):
     cal = cal or calendar()
     left = (dt.date.fromisoformat(cal["to"]) - now.astimezone(dt.timezone.utc).date()).days
     return {"to": cal["to"], "left": left} if left <= WARN else None
+
+
+def within(x, low, high):
+    """가격 x 가 저가와 고가 사이인가. 저장하는 자릿수(1 이상은 소수 둘째, 1 미만은 넷째 자리)로 맞춘 뒤 마지막 자리 하나까지만 봐준다.
+    가격에 비례해 봐주면 비싼 종목에서 몇 원, 몇 달러의 오류를 놓친다. 원화 가격은 정수라 1원만 벗어나도 걸린다"""
+    n = lambda p: Decimal(str(round(float(p), 2 if abs(p) >= 1 else 4)))
+    one = lambda p: Decimal(".01" if abs(p) >= 1 else ".0001")
+    return n(low) - one(low) <= n(x) <= n(high) + one(high)

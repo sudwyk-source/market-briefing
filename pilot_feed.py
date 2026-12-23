@@ -33,7 +33,7 @@ meta/app 의 runs 에는 시장별 결과, fxRun 에는 환율의 결과를 따�
 """
 import argparse, datetime as dt, json, os, re, subprocess, sys, time
 from zoneinfo import ZoneInfo
-from market_days import ZONE, at_close, calendar, due_day, expiring, is_open, ready_at  # noqa: F401
+from market_days import ZONE, at_close, calendar, due_day, expiring, is_open, ready_at, within  # noqa: F401
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO, BRANCH, FLOW, SRC = "sudwyk-source/market-briefing", "claude/loving-dirac-12yi6y", "ohlcv-collect.yml", "data/ohlcv-pilot.json"
@@ -173,12 +173,11 @@ def why_not(new, old, due, ccy=None, keep=KEEP, cal=None, now=None, gap=()):
     if not all(num(x) for k in "hlc" for x in new[k]) or not all(x is None or num(x) for x in o):
         return "가격이 비었거나 0"
     for i, day in enumerate(d):
-        e = max(.011, h[i] * 1e-4)                    # 소수 둘째 자리에서 반올림한 차이까지만 봐준다
         if l[i] > h[i]:
             return f"저가가 고가보다 높음 ({day})"
-        if not l[i] - e <= c[i] <= h[i] + e:
+        if not within(c[i], l[i], h[i]):
             return f"종가가 고가와 저가를 벗어남 ({day})"
-        if o[i] is not None and not l[i] - e <= o[i] <= h[i] + e:
+        if o[i] is not None and not within(o[i], l[i], h[i]):
             return f"시가가 고가와 저가를 벗어남 ({day})"
         if not isinstance(v[i], int) or isinstance(v[i], bool) or v[i] < 0:
             return f"거래량이 잘못됨 ({day})"
@@ -199,7 +198,7 @@ def why_not(new, old, due, ccy=None, keep=KEEP, cal=None, now=None, gap=()):
         if not at_close(ccy, dt.date.fromisoformat(day), t, cal):
             return f"보완한 종가의 기록 시각이 {day} 마감 시각과 맞지 않음 ({t.astimezone(ZoneInfo(ZONE[ccy])):%m-%d %H:%M} 현지)"
         i = d.index(day)
-        if abs(x["px"] - c[i]) > .0051 or not l[i] * .9999 <= x["px"] <= h[i] * 1.0001:
+        if abs(x["px"] - c[i]) > .0051 or not within(x["px"], l[i], h[i]):
             return f"보완한 가격 {x['px']:g}이 저장할 종가나 그날의 범위와 맞지 않음 ({day})"
         if t > got + AHEAD:
             return f"보완한 가격이 받은 시각보다 뒤에 기록됨 ({day})"
@@ -344,51 +343,72 @@ def patch(new, old, at=None, cal=None):
     return new
 
 
+def trim(g):
+    """확인 대기 묶음을 저장할 모양으로. org 는 was 와 다를 때만 적는다"""
+    org = sorted(set(g["org"]))
+    return {"was": dict(sorted(g["was"].items())), "now": dict(sorted(g["now"].items())), **({"org": org} if org != sorted(g["was"]) else {}), "at": g["at"]}
+
+
 def events(old, ask, new, first, k=1., at=None):
     """전에 받은 배당에 새 배당을 잇는다. old 확정 배당, ask 확인 대기, new 출처가 준 것(없으면 None), first 보관하는 첫날, k 새 분할의 배수.
     돌려주는 값: 확정 배당, 확인 대기, 금액이 바뀐 이력, 안내할 글.
     출처가 배당의 고유번호를 주지 않아 날짜와 금액으로만 견준다. 전에 받은 배당이 사라지고 가까운 날에 새 배당이 오면 정정인지 다른 배당인지 알 수 없다.
-    그때는 두 기록을 모두 남기되 확정에는 넣지 않는다. 출처가 둘 다 주거나 전 기록으로 되돌리면 저절로 풀린다"""
+    그때는 두 기록을 모두 남기되 확정에는 넣지 않는다. 출처가 둘 다 주거나 전 기록으로 되돌리면 저절로 풀린다.
+    날짜가 이어서 여러 번 바뀌어도(1월 6일 → 10일 → 14일) 확인 대기 묶음의 사라진 기록 모두와 견주므로 뒤의 것이 새 배당으로 확정되지 않는다"""
     div = lambda x: {d: round(v / k, 6) for d, v in (x or {}).items()}
-    alike, note, log = lambda a, b: abs(a - b) <= max(a, b) * .005 + 1e-6, [], []
+    # 같은 날 금액이 조금이라도 바뀌면 이력에 남긴다. 분할로 다시 나눈 값은 출처의 반올림과 다를 수 있어 0.5%까지는 같은 것으로 본다
+    alike, note, log = lambda a, b: abs(a - b) <= (max(a, b) * .005 if k != 1 else 0) + 1e-6, [], []
     old, src = {d: x for d, x in div(old).items() if d >= first}, new or {}
-    asks = [{"was": div(g["was"]), "now": div(g["now"]), "at": g["at"]} for g in ask or [] if max([*g["was"], *g["now"]]) >= first]
+    # org 는 묶음 가운데 전에 확정이었던 배당의 날짜다. 날짜가 여러 번 옮겨지면 was 에는 잠깐 왔다 사라진 기록도 들어가므로 따로 적는다
+    asks = [{"was": div(g["was"]), "now": div(g["now"]), "org": list(g.get("org") or g["was"]), "at": g["at"]} for g in ask or [] if max([*g["was"], *g["now"]]) >= first]
     if new is None:
-        return dict(sorted(old.items())), asks, log, note
+        return dict(sorted(old.items())), [trim(g) for g in asks], log, note
+    say = lambda m: ", ".join(f"{d} 배당 {x:g}" for d, x in sorted(m.items()))
+
+    def change(d, a):
+        if not alike(src[d], a):
+            log.append({"d": d, "was": a, "now": src[d], "at": at})
+            note.append(f"{d} 배당 금액 정정 {a:g} → {src[d]:g}")
     groups, free = [], {d: x for d, x in src.items() if d not in old}
     for g in asks:
-        if all(d in src for d in g["was"]):                       # 사라졌던 기록이 다시 왔다. 출처가 주는 것이 맞다
-            note.append(f"{', '.join(sorted(g['was']))} 배당이 다시 와서 확인 대기를 풂")
+        old.update({d: src[d] for d in g["org"] if d in src})       # 사라졌던 확정 배당이 다시 왔다. 출처가 주는 것이 맞다
+        org = [d for d in g["org"] if d not in src]
+        if not org:
+            note.append(f"{', '.join(sorted(g['org']))} 배당이 다시 와서 확인 대기를 풂")
             continue
-        old.update({d: x for d, x in g["was"].items() if d in src})
-        groups.append({"was": {d: x for d, x in g["was"].items() if d not in src}, "now": {**g["now"], **{d: src[d] for d in g["now"] if d in src}}, "at": g["at"]})
-    held = {d for g in groups for d in [*g["was"], *g["now"]]}
+        both = {d: x for d, x in {**g["was"], **g["now"]}.items() if d not in g["org"] or d in org}
+        for d in both:
+            if d in src:
+                change(d, both[d])
+        here = {d: src[d] for d in both if d in src}
+        gone = {d: x for d, x in both.items() if d not in src}
+        # was 는 출처에서 사라진 기록, now 는 출처가 지금 주는 기록이다. 하나도 오지 않으면 앞의 나눔을 그대로 둔다
+        q = {"was": gone, "now": here} if here else {"was": {d: x for d, x in g["was"].items() if d in both}, "now": g["now"]}
+        # 새 배당은 묶음에서 사라진 모든 기록(was, 그리고 전에 now 였던 것)과 견준다. 출처가 아직 주는 기록과는 견주지 않는다. 그것은 새 배당과 나란히 있으니 서로 다른 배당이다
+        late = {e: v for e, v in free.items() if e not in both and e not in old and any(apart(d, e) <= NEAR for d in gone)}
+        lost = {d: x for d, x in g["now"].items() if d in gone}
+        if late:
+            if lost:
+                note.append(f"확인 대기 {say(lost)}이 또 사라지고 {say(late)}이 새로 옴. 같은 배당의 정정인지 알 수 없어 함께 확인 대기로 둠")
+            q = {"was": gone, "now": {**here, **late}}
+        groups.append({**q, "org": org, "at": g["at"]})
     for d, x in sorted(old.items()):
         if d in src:
-            if not alike(src[d], x):
-                log.append({"d": d, "was": x, "now": src[d], "at": at})
-                note.append(f"{d} 배당 금액 정정 {x:g} → {src[d]:g}")
+            change(d, x)
             old[d] = src[d]
         else:
-            near = {e: v for e, v in free.items() if apart(d, e) <= NEAR}
+            near = {e: v for e, v in free.items() if e not in old and apart(d, e) <= NEAR}
             if near:
-                groups.append({"was": {d: x}, "now": near, "at": at})
-                held |= {d, *near}
-                note.append(f"{d} 배당 {x:g}이 사라지고 {', '.join(f'{e} 배당 {v:g}' for e, v in sorted(near.items()))}이 새로 옴. 같은 배당의 정정인지 알 수 없어 둘 다 확인 대기로 둠")
-    # 새 배당이 이미 묶인 것과 가까우면 어느 쪽이 정정인지 모르므로 함께 묶는다. 겹치는 묶음은 하나로 합친다
-    for e, v in sorted(free.items()):
-        for g in groups:
-            if e not in g["now"] and e not in g["was"] and any(apart(d, e) <= NEAR for d in g["was"]):
-                g["now"][e] = v
-                held.add(e)
+                groups.append({"was": {d: x}, "now": near, "org": [d], "at": at})
+                note.append(f"{d} 배당 {x:g}이 사라지고 {say(near)}이 새로 옴. 같은 배당의 정정인지 알 수 없어 둘 다 확인 대기로 둠")
     out = []
-    for g in groups:
-        if any(d in src for d in g["now"]):                       # 새로 왔던 배당의 날짜가 또 옮겨졌으면, 사라진 쪽은 전에 받은 것으로 넘긴다. now 는 출처가 지금 주는 것이다
-            g = {**g, "was": {**g["was"], **{d: x for d, x in g["now"].items() if d not in src}}, "now": {d: x for d, x in g["now"].items() if d in src}}
+    for g in groups:                                                # 겹치는 묶음은 하나로 합친다
         for q in [q for q in out if set(q["now"]) & set(g["now"]) or set(q["was"]) & set(g["was"])]:
             out.remove(q)
-            g = {"was": {**q["was"], **g["was"]}, "now": {**q["now"], **g["now"]}, "at": min(q["at"] or "", g["at"] or "") or None}
-        out.append({"was": dict(sorted(g["was"].items())), "now": dict(sorted(g["now"].items())), "at": g["at"]})
+            g = {"was": {**q["was"], **g["was"]}, "now": {**q["now"], **g["now"]}, "org": [*q["org"], *g["org"]], "at": min(q["at"] or "", g["at"] or "") or None}
+        out.append(g)
+    out = [trim(g) for g in out]
+    held = {d for g in out for d in [*g["was"], *g["now"]]}
     sure = {d: x for d, x in {**old, **free}.items() if d not in held}
     return dict(sorted(sure.items())), sorted(out, key=lambda g: min(g["was"])), log, note
 
@@ -424,7 +444,7 @@ def merge(new, old, now):
             if a is None or b is None or (d, f) in kept or f == "v" and (lacks(new, f, i) or lacks(old, f, was[d])):
                 continue
             a = a * k if f == "v" else a / k
-            if abs(a - b) > (max(a, b) * .05 if f == "v" else max(.011, b * 1e-4)):
+            if abs(a - b) > (max(a, b) * .05 if f == "v" else max(.011, b * 1e-4 if k != 1 else 0)):       # 분할로 다시 나눈 값만 비례로 봐준다
                 fix.append({"d": d, "k": f, "was": round(a, 4), "now": b, "at": at})
     if old.get("fix") or fix:
         new["fix"] = [*(old.get("fix") or []), *fix][-LOG:]

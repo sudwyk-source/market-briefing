@@ -5,11 +5,13 @@
 // node pullback/run.js --min 0           최소 매수금액. 5% 는 예정 금액의 비율, 50000원 은 고정금액(--start 필요), 0 은 제한 없음
 // node pullback/run.js --start 금액      시작 금액(원). 기본 100
 // node pullback/run.js --json 폴더       화면에 넣을 자료를 묶음마다 한 파일로 쓴다
+// node pullback/run.js --filled          국내 누락일 보완본(data/history/filled/)으로 2016-2022 를 본다
 // node pullback/run.js --confirm         확인 기간 2023-2026. 규칙을 확정한 뒤 한 번만 쓴다
 //
 // 전략 파일은 (ctx) => [{ name, run(list) }] 를 내보낸다. run 은 simulate 와 같은 모양을 돌려준다.
-const fs = require('fs'), path = require('path'), { read, fx: rates, ids, calendar, Engine: E, Account: A } = require('./load.js');
+const fs = require('fs'), path = require('path'), { read, fx: rates, ids, calendar, filled, confirmGap, Engine: E, Account: A } = require('./load.js');
 const arg = process.argv, O = arg.includes('--confirm') ? { from: '2023-01-01', to: '2026-12-31' } : { from: '2016-01-01', to: '2022-12-31' };
+if (arg.includes('--confirm') && confirmGap()) { console.error(confirmGap()); process.exit(1); }      // 준비가 덜 됐는데 한 번뿐인 확인을 쓰지 않게 막는다
 const word = k => arg.includes(k) ? arg[arg.indexOf(k) + 1] : null;
 if (word('--start')) O.start = +word('--start').replace(/,/g, '');
 if (word('--min')) {
@@ -17,7 +19,7 @@ if (word('--min')) {
   O.min = E.checkMin({ type: krw ? 'krw' : 'pct', value: parseFloat(w) });
   if (krw && O.min.value && !O.start) throw new Error('고정금액은 --start 로 시작 금액을 함께 넣어야 합니다');
 }
-const files = ids.map(read), all = files.map(A.prep), fx = rates(), by = id => all.find(t => t.id === id), R = E.DEFAULTS;
+const files = ids.map(arg.includes('--filled') ? filled : read), all = files.map(A.prep), fx = rates(), by = id => all.find(t => t.id === id), R = E.DEFAULTS;
 const sets = {
   '관심 종목 (레버리지 제외)': all.filter(t => t.sector !== '레버리지' && t.id !== 'SPY'),
   '지수 ETF (SPY · QQQ · SOXX)': ['SPY', 'QQQ', 'SOXX'].map(by),

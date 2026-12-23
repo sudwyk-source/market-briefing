@@ -301,4 +301,22 @@ test('11차 P08. 확인 대기 배당은 손익에 넣지 않고, 그 배당이 
   const t = FLAT([100, 90, 90, 90]), go = (w, l = GB) => E.holdReport(G, t, l, { divWait: w, tax: 0 }), r = go([['2020-01-07', 1]]); near(r.now.pnl, -100); assert.deepStrictEqual([r.sure, r.divWait], [false, 1]); assert.deepStrictEqual([go([['2020-01-02', 1]]).sure, go([['2020-01-03', 1]]).divWait, go([['2020-02-03', 1]]).sure], [true, 0, true]);
   assert.strictEqual(go([['2020-01-07', 1]], [...GB, S1]).sure, true);                                                                                 // 배당락일 전에 다 팔았으면 상관없다
 });
+// ── GPT 11차 검토 N01, N04 ──
+test('12차 N01. 체결 시각은 마감 시각과 초까지 견준다. 16:00:01 은 마감 뒤이고, 분까지만 적은 16:00 은 마감 때다', () => {
+  const h = { ...G, qty: 8, avg: 100, ids: ['x'] }, go = tm => E.holdReport(h, FLAT([100, 90, 90, 90]), [...GB, { ...AFT, tm }]);
+  for (const tm of ['16:00:01', '16:00:59', '16:01', '16:01:00']) { const r = go(tm); near(r.sell.cash, 900); near(r.sell.pnl, -100); near(r.now.pnl, -60); near(r.now.diff, 40); near(r.left, .8); assert.deepStrictEqual([r.clash.qty, r.sure], [10, false], tm); }
+  for (const tm of ['15:59:59', '16:00', '16:00:00']) { const r = go(tm); assert.deepStrictEqual([r.clash, r.sure, r.left], [null, true, 1], tm); near(r.sell.cash, 720); }
+  const q = (ccy, date, tm) => E.heldOn({ date }, [{ side: 'buy', date, tm, qty: 1, px: 1 }], ccy).qty; for (const [c, d, m] of [['USD', '2026-12-23', '16:00'], ['USD', '2026-12-24', '13:00'], ['USD', '2026-11-27', '13:00'], ['KRW', '2026-12-23', '15:30'], ['KRW', '2026-11-19', '16:30']]) assert.deepStrictEqual([m, m + ':00', m + ':01', m + ':59'].map(tm => q(c, d, tm)), [1, 1, 0, 0], d);
+  const own = tm => E.holdReport(G, FLAT([100, 90, 90, 90]), [...GB, { ...AFT, tm }]); near(own('16:00:01').left, .8); assert(own('16:00:00').error);      // 결정에 들지 않은 매매도 같은 기준이다
+});
+test('12차 N04. 확인 대기 배당이 앞당길 수 있으면 투자원금 회복일을 확정하지 않는다. 주가가 평단을 되찾은 날은 그대로다', () => {
+  const t = c => FLAT([100, 90, ...c]), go = (c, o, l = GB) => E.holdReport(G, t(c), l, { tax: 0, ...o }), S = r => E.holdStats([r]).back, NO = { n: 0, days: null, open: 0, vague: 1 }, d = ['2020-01-06', '2020-01-07'];
+  const a = go([99, 101], { divWait: [[d[0], 2]] }); assert.deepStrictEqual([a.price, a.back, a.backSure, a.sure, S(a)], [{ d: d[1], days: 2 }, { d: d[1], days: 2, from: d[0], wait: true }, false, false, NO]);
+  const b = go([99, 101], { div: [[d[0], 2]] }); assert.deepStrictEqual([b.price, b.back, b.backSure, S(b)], [a.price, { d: d[0], days: 1 }, true, { n: 1, days: 1, open: 0, vague: 0 }]);                                       // 배당이 확정되면 하루 만에 되찾은 것이다
+  const z = go([99, 101], {}); assert.deepStrictEqual([z.back, z.backSure, S(z).days], [{ d: d[1], days: 2 }, true, 2]);                                                                                                            // 정정으로 사라지면 이틀째다
+  for (const w of [[[d[1], 2]], [[d[0], .5]]]) { const r = go([99, 101], { divWait: w }); assert.deepStrictEqual([r.back, r.backSure, S(r), r.sure], [{ d: d[1], days: 2 }, true, { n: 1, days: 2, open: 0, vague: 0 }, false]); }      // 넣어도 회복일이 같으면 확정이다. 평가 손익만 임시다
+  const e = go([95, 99], { divWait: [[d[1], 2]] }); assert.deepStrictEqual([e.back, e.maybe, e.backSure, S(e)], [null, { d: d[1], days: 2 }, false, NO]); const f = go([95, 96], { divWait: [[d[0], 1]] }); assert.deepStrictEqual([f.back, f.maybe, f.backSure, S(f)], [null, null, true, { n: 0, days: null, open: 1, vague: 0 }]);
+  const g = go([99, 101], { divWait: [[d[0], .6], [d[0], .5]] }); assert.strictEqual(g.back.from, d[0]); const all = go([99, 101], { divWait: [[d[1], 2]] }, [...GB, { ...S1, px: 99 }]); assert.deepStrictEqual([all.divWait, all.back, all.backSure], [0, null, true]);      // 여러 건은 합쳐서 보고, 다 판 뒤의 배당은 상관없다
+  const l = go([80, 85], { divWait: [[d[0], 3]] }); assert.strictEqual(l.lossWait, true); assert.strictEqual(go([80, 85], { divWait: [[d[1], 3]] }).lossWait, false); const k = E.holdStats([a, b, z]).back; assert.deepStrictEqual(k, { n: 2, days: 1.5, open: 0, vague: 1 });
+});
 console.log(`시험 ${n}개 모두 통과`);

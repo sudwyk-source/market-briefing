@@ -111,7 +111,7 @@ def last_price(meta, day, high, low):
     장중이나 시간외 가격, 기록 시각이나 마감 시각을 모르는 가격은 쓰지 않는다."""
     px, at = meta.get("regularMarketPrice"), meta.get("regularMarketTime")
     ccy = next((c for c, z in M.ZONE.items() if z == meta.get("exchangeTimezoneName")), None)
-    if not px or not at or not ccy or not low * .9999 <= px <= high * 1.0001:
+    if not px or not at or not ccy or not M.within(px, low, high):
         return None
     return px if M.at_close(ccy, dt.date.fromisoformat(day), dt.datetime.fromtimestamp(at, dt.timezone.utc)) else None
 

@@ -314,10 +314,11 @@
   }
   // 판단 기준일 종가보다 앞선 거래인가. 거래일이 먼저이고 저장 시각은 거래일을 바꾸지 못한다.
   // 같은 날이면 결정에 들어간 고유번호, 체결 시각, 저장 시각 순으로 가른다. 체결 시각이 없으면 저장 시각이나 고유번호로 갈랐더라도 실제 순서를 모르는 것이라 표시한다(unsure)
+  // 마감 시각과는 초까지 견준다. 16:00:01 은 마감 뒤다. 분까지만 적은 16:00 은 16:00:00 으로 보아 마감 때의 체결로 센다
   // 결정에 들어간 매매의 체결 시각이 마감 뒤로 고쳐졌으면(clash) 저장된 결정은 그대로 두고 알린다. real 을 주면 저장된 결정보다 체결 시각을 먼저 본다
   function sideOf(h, x, ccy, real) {
     if (x.date !== h.date) return { pre: x.date < h.date };
-    const timed = /^\d\d:\d\d/.test(x.tm || ''), early = timed && x.tm.slice(0, 5) <= closeOf(ccy, x.date);
+    const timed = /^\d\d:\d\d/.test(x.tm || ''), sec = s => `${s}:00`.slice(0, 8), early = timed && sec(x.tm) <= sec(closeOf(ccy, x.date));
     if (timed && real) return { pre: early };
     if (x.id != null && h.ids?.includes(x.id)) return { pre: true, unsure: !early, clash: timed && !early };
     if (timed) return { pre: early };
@@ -371,17 +372,20 @@
     const base = h.qty * h.avg, V = view(base, () => 1, sellPx), { value } = V, start = h.qty * h.ref * f;
     // 가장 낮았던 종가(low)와 장중 저가(dip), 가장 줄어든 자산(loss), 주가가 평단을 되찾은 날(price), 실제 투자원금을 되찾은 날(back). 다 팔았으면 판 날까지만 본다
     // 앞에 빠진 날이 있으면 처음 되찾은 날은 그 사이일 수도 있다. 확인한 날과 함께 가장 이른 가능성(from)을 남긴다
-    let low = null, dip = null, loss = null, price = null, back = null, days = 0, blank = 0; const first = q => { const f = gone.find(x => x < q); return { d: q, days: nthDay(q), ...(f ? { from: f } : {}) }; };
+    // 확인 대기 배당. 정정인지 다른 배당인지 몰라 손익에 넣지 않는다. 그날 갖고 있었으면 결과가 달라질 수 있어 확정하지 않는다
+    // 주가가 평단을 되찾은 날(price)은 배당과 상관없다. 투자원금을 되찾은 날(back)은 대기 배당을 모두 받은 것으로 셈했을 때(more) 더 이르면 그날을 from 에 남기고 wait 를 단다. 아직 되찾지 못했는데 대기 배당이 확정되면 되찾은 것이 되는 경우는 maybe 다
+    const waits = (opt.divWait || []).filter(([x, v]) => x > h.date && x <= asof && num(v)).map(([x, v]) => ({ d: x, amt: h.qty * (sold.filter(q => q.d < x).at(-1)?.left ?? 1) * v * tax })).filter(x => x.amt > 0), waitDiv = waits.length, more = i => waits.reduce((s, x) => x.d <= d[i] ? s + x.amt : s, 0);
+    let low = null, dip = null, loss = null, lossUp = null, price = null, back = null, maybe = null, days = 0, blank = 0; const first = q => { const f = gone.find(x => x < q); return { d: q, days: nthDay(q), ...(f ? { from: f } : {}) }; };
     for (let i = 1; i < n && !(end && d[i] > end); i++) {
       days++; if (!low || c[i] < low.c) low = { d: d[i], c: c[i] }; if (l[i] == null) blank++; else if (!dip || l[i] < dip.l) dip = { d: d[i], l: l[i] };
-      const v = (value(i) / start - 1) * 100; if (!loss || v < loss.v) loss = { d: d[i], v };
+      const v = (value(i) / start - 1) * 100, up = v + more(i) / start * 100; if (!loss || v < loss.v) loss = { d: d[i], v }; if (!lossUp || up < lossUp.v) lossUp = { d: d[i], v: up }; if (!maybe && value(i) + more(i) >= base * (1 - 1e-9)) maybe = first(d[i]);
       if (!price && c[i] >= h.avg * (1 - 1e-9)) price = first(d[i]); if (!back && value(i) >= base * (1 - 1e-9)) back = first(d[i]);
     }
     if (blank) dip = null;                                                 // 저가가 하루라도 빠지면 최저가를 알 수 없다
-    // sure 는 매도 가정 가격과 마지막 평가 손익이 확인된 값인가. path 는 그 사이의 회복일 · 최저점 · 최대 하락까지 확인된 값인가다. 둘은 따로 센다
+    // sure 는 매도 가정 가격과 마지막 평가 손익이 확인된 값인가. path 는 그 사이의 시세가 빠짐없이 확인된 값인가, backSure 는 투자원금 회복일(또는 아직 회복 못 했다는 것)까지 확정인가다. 셋은 따로 센다
     const path = !noCal && !S.cut && !unsure && !gone.length;
-    // 확인 대기 배당. 정정인지 다른 배당인지 몰라 손익에 넣지 않는다. 그날 갖고 있었으면 결과가 달라질 수 있어 확정하지 않는다
-    const waitDiv = (opt.divWait || []).filter(([x, v]) => x > h.date && x <= asof && num(v) && (sold.filter(q => q.d < x).at(-1)?.left ?? 1) > 0).length;
+    if (back && maybe && maybe.d < back.d) back = { ...back, from: [maybe.d, maybe.from, back.from].filter(Boolean).sort()[0], wait: true }; if (back) maybe = null;
+    const lossWait = !!loss && Math.min(0, loss.v) - Math.min(0, lossUp.v) < -1e-9;                                    // 대기 배당이 확정되면 자산의 최대 감소 폭이 줄어드는가
     const now = V.out(seen), whole = now.pnl >= -base * 1e-9, got = value(seen) - h.qty * left * c[seen] * f;
     // 원화로 본 결과. 산 날의 환율이 모든 매수 기록에 있어야 한다
     let won = null; const buys = cls.filter(q => q.pre).map(q => q.x);
@@ -392,7 +396,7 @@
     return { asof, fixed, sure: fixed && !unsure && !waitDiv, path, divWait: waitDiv, noCal, clash, doubt: [...new Set([...vague.map(q => q.x.date), ...doubt])].sort(), gap, noOpen: seen >= 1 && !fixed, sellPx, sell: V.sell, now, left, end, later: post.filter(x => x.date > asof).length, unsure, days: next ? nthDay(till) : null, seen: days, miss: gone, marks: marksOf(V), cut: S.cut,
       drop: low ? Math.min(0, (low.c / h.ref - 1) * 100) : null, low, dipDrop: dip ? Math.min(0, (dip.l / h.ref - 1) * 100) : null, dip, blank,
       // 결정한 날의 평가 금액에서 자산이 가장 많이 줄었던 비율. 일부 판 돈은 현금으로 남아 있으므로 더 줄지 않는다
-      loss: loss ? Math.min(0, loss.v) : null, lossAt: loss && loss.v < 0 ? loss.d : null, price, back, div: divs.reduce((s, x) => s + x.amt, 0),
+      loss: loss ? Math.min(0, loss.v) : null, lossAt: loss && loss.v < 0 ? loss.d : null, price, back, maybe, backSure: path && !back?.from && !maybe, lossWait, div: divs.reduce((s, x) => s + x.amt, 0),
       // state: open 보유 중, back 보유 중이고 원금 이상, loss 다 팔아 손실 확정, done 다 팔았고 원금 이상. need: 남은 수량으로 원금을 되찾는 가격
       state: end ? whole ? 'done' : 'loss' : whole ? 'back' : 'open', need: left ? Math.max(0, base - got) / (h.qty * left * f) : null,
       won, what, snap: { d, c, l, o: S.o, od: S.o == null ? null : d[1] } };
@@ -418,7 +422,8 @@
     const ok = list.filter(r => !r.error), part = L => Object.fromEntries(HOLD_DAYS.map(k => { const g = L.map(r => r.marks[k]).filter(m => m && !m.wait).map(m => m.gain); return [k, { n: g.length, better: g.filter(v => v > 0).length, avg: g.length ? g.reduce((s, v) => s + v, 0) / g.length : null }]; }));
     const F = ok.filter(r => r.sure), T = ok.filter(r => !r.sure); 
     // 원금을 되찾은 기간. 회복일이 확인된 것(n)만 평균 내고, 중간 시세가 비어 회복일이나 회복 여부를 모르는 것(vague)은 건수만 센다. 되찾기 전에 빈 날이 없으면 그 뒤에 비어도 회복일은 확실하다
-    const known = r => !r.noCal && !r.cut && !r.unsure && !r.divWait && (r.back ? !r.back.from : !r.miss.length), K = ok.filter(known), B = K.filter(r => r.back);
+    // 확인 대기 배당은 회복일을 앞당길 수 있을 때만(back.from, maybe) 뺀다
+    const known = r => !r.noCal && !r.cut && !r.unsure && (r.back ? !r.back.from : !r.miss.length && !r.maybe), K = ok.filter(known), B = K.filter(r => r.back);
     return { fixed: { n: F.length, marks: part(F) }, temp: { n: T.length, marks: part(T) }, bad: list.length - ok.length, back: { n: B.length, days: B.length ? B.reduce((s, r) => s + r.back.days, 0) / B.length : null, open: K.length - B.length, vague: ok.length - K.length } };
   }
 

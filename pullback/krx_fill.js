@@ -1,34 +1,56 @@
-// node pullback/krx_fill.js           국내 누락일을 네이버 일봉으로 채운 보완본을 따로 만든다. 원본 종목 파일은 고치지 않고, 검증도 원본을 계속 쓴다
+// node pullback/krx_fill.js           국내 누락일을 네이버 일봉으로 채운 보완본을 따로 만든다. 원본 종목 파일은 고치지 않는다. 규칙과 확인 기간까지 넓히는 순서는 FILL.md 에 있다
 // node pullback/krx_fill.js --check   저장된 보완본이 지금 원본과 KRXCHECK 로 다시 만든 것과 같은지만 본다
 // 보완본 data/history/filled/<종목>.json 은 2022-12-31 까지만 담는다. 바뀐 신호와 체결은 filled/LEDGER.json 에 적는다
-const fs = require('fs'), path = require('path'), L = require('./load.js'), A = L.Account, E = L.Engine, R = E.DEFAULTS;
+const fs = require('fs'), path = require('path'), crypto = require('crypto'), L = require('./load.js'), A = L.Account, E = L.Engine, R = E.DEFAULTS;
 const DIR = path.join(__dirname, '..', 'data', 'history'), OUT = path.join(DIR, 'filled'), TO = '2022-12-31', O = { from: '2016-01-01', to: TO }, K = ['o', 'h', 'l', 'c', 'v'];
-const raw = id => JSON.parse(fs.readFileSync(path.join(DIR, id + '.json'), 'utf8')), CHECK = raw('KRXCHECK').tickers, GAP = raw('GAPS');
+const raw = id => JSON.parse(fs.readFileSync(path.join(DIR, id + '.json'), 'utf8')), CHECK = raw('KRXCHECK').tickers, GAP = raw('GAPS'), SOURCE = raw('KRXSOURCE');
 const cut = f => { const n = f.d.filter(d => d <= TO).length, g = { ...f }; for (const k of ['d', ...K, 'a']) if (g[k]) g[k] = f[k].slice(0, n); if (g.div) g.div = Object.fromEntries(Object.entries(g.div).filter(([d]) => d <= TO)); return g; };      // 분할은 남긴다. 뒤의 분할이 앞의 가격과 거래량에 이미 들어 있다
 // 네이버의 가격은 분할을 반영했지만 거래량은 그때의 주식 수 그대로다. d 뒤에 일어난 분할의 비율을 곱한다
 const ratio = (f, d) => Object.entries(f.split || {}).reduce((s, [x, r]) => d < x ? s * r : s, 1);
+// 한국거래소가 열린 날. 2024년까지는 KRXDAYS.json, 그 뒤는 closed-days.json 의 휴장일을 쓴다. open 은 주말이나 휴일에 특별히 열린 날이다
+const DAYS = raw('KRXDAYS'), CLOSED = JSON.parse(fs.readFileSync(path.join(DIR, '..', 'closed-days.json'), 'utf8'));
+const calendar = { from: DAYS.from, to: CLOSED.to, closed: new Set([...DAYS.closed, ...GAP.closed.KRW, ...CLOSED.KRW]), open: new Set(DAYS.open) };
+const weekend = d => [0, 6].includes(new Date(d + 'T00:00:00Z').getUTCDay());
+// 그날 시장이 열렸는가. 열렸으면 null, 아니면 까닭. 달력이 다루지 않는 기간은 열렸다고 보지 않는다
+const shut = (d, cal = calendar) => !/^\d{4}-\d\d-\d\d$/.test(d) || new Date(d + 'T00:00:00Z').toJSON()?.slice(0, 10) !== d ? '날짜가 아님' : d < cal.from || d > cal.to ? '달력에 없는 기간' : cal.open.has(d) ? null : weekend(d) ? '주말' : cal.closed.has(d) ? '휴장일' : null;
 // 채운 봉이 믿을 만한지 본다. 문제를 적어 돌려주고, 하나라도 있으면 채우지 않는다
-function wrong(f, d, [o, h, l, c, v]) {
-  const e = [], i = f.d.findIndex(x => x > d), near = [f.d[i - 1], f.d[i]].filter(Boolean).filter(x => x !== d), at = x => f.c[f.d.indexOf(x)];
+// good 은 지금까지 받아들인 봉 [날짜, 종가] 를 날짜순으로 둔 것이다. 거래량이 0 인 봉은 넣지 않는다. 바로 앞과 바로 뒤의 종가에 견주어 각각 30% 까지 받는다
+// 마지막 날짜 뒤와 연속으로 빠진 날은 앞의 종가만으로, 첫 날짜 앞은 뒤의 종가만으로 견준다. 견줄 종가가 하나도 없으면 채우지 않는다
+const LIMIT = .3;
+function wrong(f, d, [o, h, l, c, v], good, cal) {
+  const e = [], near = [good.filter(x => x[0] < d).at(-1), good.find(x => x[0] > d)].filter(Boolean), off = shut(d, cal);
   if (![o, h, l, c, v].every(x => x > 0 && isFinite(x))) e.push('빈 값');
   if (h < Math.max(o, c, l) || l > Math.min(o, c, h)) e.push('고가 · 저가 범위');
-  for (const x of near) if (Math.abs(c / at(x) - 1) > .3 + 1e-9) e.push(`${x} 종가와 30% 넘게 차이`);
-  if (GAP.closed.KRW.includes(d)) e.push('휴장일');
+  if (!near.length) e.push('견줄 종가가 없음');
+  for (const [x, p] of near) if (!(Math.abs(c - p) <= p * LIMIT * (1 + 1e-9))) e.push(`${x} 종가와 30% 넘게 차이`);
+  if (off) e.push(off);
   if (GAP.halt[f.id]?.includes(d)) e.push('거래 정지일');
   return e;
 }
-function fill(f, found) {
-  const g = { ...f, miss: [] }, rows = new Map(f.d.map((d, i) => [d, K.map(k => f[k][i])])), log = [];
-  for (const [d, x] of Object.entries(found)) {
+function fill(f, found, cal = calendar) {
+  const g = { ...f, miss: [] }, rows = new Map(f.d.map((d, i) => [d, K.map(k => f[k][i])])), log = [], good = f.d.map((d, i) => [d, f.c[i], f.v[i]]).filter(x => x[2] > 0 && x[1] > 0 && !shut(x[0], cal));
+  // 날짜순으로 본다. 앞날을 채웠으면 그 종가가 다음 날의 기준이 된다
+  for (const [d, x] of Object.entries(found).sort((a, b) => a[0] < b[0] ? -1 : 1)) {
     if (d > TO) continue;
-    const k = ratio(f, d), y = [...x.slice(0, 4), Math.round(x[4] * k)], e = wrong(f, d, y), old = rows.get(d) || null;
+    const k = ratio(f, d), y = [...x.slice(0, 4), Math.round(x[4] * k)], e = wrong(f, d, y, good, cal), old = rows.get(d) || null;
     if (old && old[4] > 0) e.push('원본에 거래가 있는 날');
-    log.push({ d, src: 'naver', was: old, raw: x, volK: k, now: e.length ? null : y, why: old ? '원본의 거래량이 0' : '원본에 봉이 없음', ...(e.length && { refused: e }) });
-    if (!e.length) rows.set(d, y); else g.miss.push(d);
+    log.push({ d, src: 'naver', was: old, raw: x, volK: k, now: e.length ? null : y, split: Object.fromEntries(Object.entries(f.split || {}).filter(([q]) => d < q && q <= TO)), why: old ? '원본의 거래량이 0' : '원본에 봉이 없음', ...(e.length && { refused: e }) });
+    if (!e.length) { rows.set(d, y); good.push([d, y[3]]); good.sort((a, b) => a[0] < b[0] ? -1 : 1); } else g.miss.push(d);
   }
   const all = [...rows].sort((a, b) => a[0] < b[0] ? -1 : 1); g.d = all.map(x => x[0]); K.forEach((k, j) => g[k] = all.map(x => x[1][j])); delete g.a;      // a(배당 조정 종가)는 야후만의 값이고 계산에 쓰지 않는다
   g.fill = log.filter(x => x.now).map(x => x.d); g.src = `${f.src} + naver ${g.fill.length}일`; return { g, log };
 }
+// 보완 규칙의 판. 규칙을 고치면 VERSION 을 올리고 보완본을 다시 만든다. 아래 함수의 글이나 한도가 바뀌면 해시가 달라져 시험이 알린다
+// 판 1 은 12차 검토 전의 규칙이다. 판 2 는 주말과 휴장일을 달력으로 막고, 마지막 날짜 뒤와 연속으로 빠진 날도 직전 정상 종가와 견준다
+const VERSION = 2, sha = x => crypto.createHash('sha256').update(typeof x === 'string' ? x : JSON.stringify(x)).digest('hex').slice(0, 16);
+const ruleHash = () => sha([ratio, weekend, shut, wrong, fill].map(f => String(f).replace(/\r/g, '')).join('\n') + `|${LIMIT}|${TO}|${K}`);
+const pure = f => ({ id: f.id, ccy: f.ccy, split: Object.fromEntries(Object.entries(f.split || {}).filter(([d]) => d <= TO)), d: f.d, ...Object.fromEntries(K.map(k => [k, f[k]])) });      // 원본의 해시는 계산에 쓰는 칸만으로 낸다
+// 다른 출처(KRXSOURCE.json)와 견준 결과. px 는 시가 · 고가 · 저가 · 종가 가운데 가장 큰 차이(원), vol 은 거래량이 같은가. 다음은 분할 전 가격을 그때 값으로 주므로 비율로 나눈다
+function second(id, x) {
+  const o = {}; for (const [n, q] of Object.entries(SOURCE.src)) { const b = q[id]?.days?.[x.d]; if (!b || !x.now || n === 'yahoo') continue; const k = x.volK > 1 && b[3] / x.now[3] > x.volK / 2 ? x.volK : 1; o[n] = { px: +Math.max(...b.slice(0, 4).map((v, i) => Math.abs(v / k - x.now[i]))).toFixed(2), vol: Math.abs(b[4] - x.raw[4]) < 1 }; } return o;
+}
+// 보완한 뒤에도 거래가 없는 거래일. 거래 정지(halt)와 아직 모르는 날(unknown)을 가른다
+function rest(g) { const v = new Map(g.d.map((d, i) => [d, g.v[i]])), o = { halt: [], unknown: [] }; for (let t = Date.parse(g.d[0]), d; (d = new Date(t).toISOString().slice(0, 10)) <= TO; t += 864e5) if (!shut(d) && !(v.get(d) > 0)) (GAP.halt[g.id]?.includes(d) ? o.halt : o.unknown).push(d); return o; }
 // 전략 C 의 신호. 새 매수 조건이 참인 날과, 그 조건을 가른 이유
 function signals(all, id) { const t = all.find(x => x.id === id), S = A.strategyC(R, all.find(x => x.id === 'SPYM')), s = {}; t.d.forEach((d, i) => { if (d >= O.from && d <= TO && S.entry(t, i)) s[d] = 1; }); return s; }
 function play(files) { const all = files.map(A.prep), list = all.filter(t => t.sector !== '레버리지' && t.id !== 'SPY'); return { all, r: A.simulate(list, L.fx(), A.strategyC(R, all.find(t => t.id === 'SPYM')), { ...O, calendar: L.calendar(files) }) }; }
@@ -39,10 +61,13 @@ function build() {
   const sum = r => ({ total: n(r.total), mdd: n(r.mdd), n: r.trades.length }), sig = {};
   for (const id of Object.keys(CHECK)) { const p = signals(a.all, id), q = signals(b.all, id); sig[id] = { gone: Object.keys(p).filter(d => !q[d]), born: Object.keys(q).filter(d => !p[d]), was: Object.keys(p).length, now: Object.keys(q).length }; }
   const px = q => ({ px: +q.px.toFixed(4), amt: n(q.amt) }), both = [...x.keys()].filter(k => y.has(k));
-  return { made, led: { note: '보완본은 검증에 아직 쓰지 않는다. 사용자가 확정하면 쓴다', from: O.from, to: TO, src: 'https://api.finance.naver.com/siseJson.naver', cols: K, rows: logs, C: { was: sum(a.r), now: sum(b.r) }, signals: sig, fills: {
+  for (const id of Object.keys(CHECK)) for (const x of logs[id]) x.also = second(id, x);
+  return { made, led: { note: '사용자가 사용을 확정한 보완본(12차 검토). 최종 검증을 실행해도 된다는 뜻은 아니다. 원본은 그대로 둔다. 결과를 보고 고르지 않도록 규칙과 자료의 해시를 함께 고정한다',
+    rule: { version: VERSION, hash: ruleHash(), limit: LIMIT }, input: Object.fromEntries([...Object.keys(CHECK).map(id => [id, sha(pure(files.find(f => f.id === id)))]), ['KRXCHECK', sha(Object.fromEntries(Object.entries(CHECK).map(([k, v]) => [k, v.found])))], ['GAPS', sha(GAP)], ['KRXDAYS', sha(DAYS)]]), output: Object.fromEntries(Object.entries(made).map(([k, v]) => [k, sha(v)])),
+    left: Object.fromEntries(Object.entries(made).map(([k, g]) => [k, rest(g)])), from: O.from, to: TO, src: 'https://api.finance.naver.com/siseJson.naver', cols: K, rows: logs, C: { was: sum(a.r), now: sum(b.r) }, signals: sig, fills: {
     gone: [...x.keys()].filter(k => !y.has(k)).map(k => ({ k, ...px(x.get(k)) })), born: [...y.keys()].filter(k => !x.has(k)).map(k => ({ k, ...px(y.get(k)) })), moved: both.filter(k => Math.abs(x.get(k).px / y.get(k).px - 1) > 1e-9).map(k => ({ k, was: px(x.get(k)), now: px(y.get(k)) })), resized: both.filter(k => Math.abs(x.get(k).amt - y.get(k).amt) > .005).length } } };
 }
-module.exports = { fill, wrong, ratio, build, cut };
+module.exports = { fill, wrong, ratio, build, cut, shut, calendar, rest, ruleHash, VERSION };
 if (require.main === module) {
   const { made, led } = build(), out = { ...Object.fromEntries(Object.entries(made).map(([k, v]) => [k, v])), LEDGER: led };
   if (process.argv.includes('--check')) { const bad = Object.keys(out).filter(k => fs.readFileSync(path.join(OUT, k + '.json'), 'utf8') !== JSON.stringify(out[k])); if (bad.length) { console.error('다름: ' + bad); process.exit(1); } console.log('보완본이 원본에서 다시 만든 것과 같음'); }
