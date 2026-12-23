@@ -9,6 +9,15 @@ collect.py 의 시세 수집과 같은 출처(야후 차트 API, 실패 시 stoo
 아직 확정되지 않은 가격 live {d, px, at} 를 담는다. 파일 끝의 fx 는 원/달러 환율 {d, c} 이다.
 시가를 받지 못한 날은 null 로 둔다. 다른 값으로 채우지 않는다.
 
+받은 자료를 나중에 확인할 수 있게 종목마다 아래도 함께 담는다.
+  got    그 종목을 받은 시각 (UTC)
+  pxAt   야후가 알려준 정규장 마지막 가격의 기록 시각 (UTC)
+  fill   {날짜: {px, at}}. 종가 칸이 비어 정규장 마지막 가격으로 보완한 날. 원본 종가와 구분한다
+  novol  거래량을 받지 못한 날. v 에는 0 으로 들어 있다
+  split  {날짜: 몇 대 1}. 액면분할 기록. 출처가 주지 않으면 null
+  born   첫 거래일
+파일 끝의 want 는 받으려고 한 종목과 통화다. 받지 못한 종목이 어느 시장 것인지 알 수 있다.
+
 결과 파일은 raw.githubusercontent.com 으로 공개된다.
 아티팩트 페이지는 외부 주소에 접속할 수 없으므로(CSP),
 예약 작업이 이 파일을 받아 스캐너의 저장소로 옮긴다.
@@ -16,6 +25,7 @@ collect.py 의 시세 수집과 같은 출처(야후 차트 API, 실패 시 stoo
 import json, os, sys, time, datetime as dt
 from zoneinfo import ZoneInfo
 import requests
+import market_days as M
 
 UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                     "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"}
@@ -91,13 +101,19 @@ def r2(x):
     return round(float(x), 2 if abs(float(x)) >= 1 else 4)
 
 
+def utc(t):
+    return None if t is None else dt.datetime.fromtimestamp(t, dt.timezone.utc).isoformat(timespec="seconds")
+
+
 def last_price(meta, day, high, low):
     """야후는 마감 뒤 몇 시간 동안 마지막 일봉의 종가 칸만 비워 둔다. 그동안 정규장 마지막 가격은 따로 준다.
-    그 가격의 날짜가 봉의 날짜와 같고 고가와 저가 사이일 때만 종가로 쓴다. 장중이면 뒤에서 drop_partial 이 그 봉을 버린다."""
-    px, at, zone = meta.get("regularMarketPrice"), meta.get("regularMarketTime"), meta.get("exchangeTimezoneName")
-    if not px or not at or not zone or not low * .9999 <= px <= high * 1.0001:
+    그 가격의 기록 시각이 그날의 마감 시각과 맞고(조기 폐장 · 지연 마감 포함) 고가와 저가 사이일 때만 종가로 쓴다.
+    장중이나 시간외 가격, 기록 시각이나 마감 시각을 모르는 가격은 쓰지 않는다."""
+    px, at = meta.get("regularMarketPrice"), meta.get("regularMarketTime")
+    ccy = next((c for c, z in M.ZONE.items() if z == meta.get("exchangeTimezoneName")), None)
+    if not px or not at or not ccy or not low * .9999 <= px <= high * 1.0001:
         return None
-    return px if dt.datetime.fromtimestamp(at, ZoneInfo(zone)).strftime("%Y-%m-%d") == day else None
+    return px if M.at_close(ccy, dt.date.fromisoformat(day), dt.datetime.fromtimestamp(at, dt.timezone.utc)) else None
 
 
 def ohlcv_yahoo(sym):
@@ -109,27 +125,31 @@ def ohlcv_yahoo(sym):
     res = r.json()["chart"]["result"][0]
     ts = res["timestamp"]
     q = res["indicators"]["quote"][0]
-    rows = []
+    meta, rows, fill, novol = res.get("meta") or {}, [], {}, []
     for i, t in enumerate(ts):
         o = (q.get("open") or [None] * len(ts))[i]
         h, l, c, v = q["high"][i], q["low"][i], q["close"][i], q["volume"][i]
         d = dt.datetime.fromtimestamp(t, dt.timezone.utc).strftime("%Y-%m-%d")
         if c is None and i == len(ts) - 1 and h and l:
-            c = last_price(res.get("meta") or {}, d, h, l)
+            c = last_price(meta, d, h, l)
+            if c is not None:
+                fill[d] = {"px": r2(c), "at": utc(meta["regularMarketTime"])}
         if c is None or h is None or l is None:
             if i >= len(ts) - 3:
                 print(f"빈 봉 {sym} {d} 고 {h} 저 {l} 종 {c}")
             continue                      # 거래 정지일 등 빈 칸은 버린다
+        if v is None:
+            novol.append(d)
         rows.append((d, r2(h), r2(l), r2(c), int(v or 0), r2(o) if o and o > 0 else None))
     if len(rows) < 15:
         raise RuntimeError(f"too few rows: {len(rows)}")
-    if sym == BENCH:
-        m = res.get("meta") or {}
-        print(f"야후 {sym} 봉 {len(ts)}개, 마지막 봉 {dt.datetime.fromtimestamp(ts[-1], dt.timezone.utc):%Y-%m-%d %H:%M}, 현재가 {m.get('regularMarketPrice')}, 시각 {m.get('regularMarketTime')}")
-    ev = (res.get("events") or {}).get("dividends") or {}
-    div = {dt.datetime.fromtimestamp(int(e["date"]), dt.timezone.utc).strftime("%Y-%m-%d"): round(float(e["amount"]), 6)
-           for e in ev.values()}
-    return rows, {"div": dict(sorted(div.items())), "at": (res.get("meta") or {}).get("regularMarketTime")}
+    print(f"야후 {sym} 봉 {len(ts)}개, 마지막 봉 {utc(ts[-1])}, 정규장 마지막 가격 {meta.get('regularMarketPrice')}, 기록 시각 {utc(meta.get('regularMarketTime'))}{', 종가 보완 ' + str(fill) if fill else ''}")
+    ev, day = res.get("events") or {}, lambda e: dt.datetime.fromtimestamp(int(e["date"]), dt.timezone.utc).strftime("%Y-%m-%d")
+    div = {day(e): round(float(e["amount"]), 6) for e in (ev.get("dividends") or {}).values()}
+    split = {day(e): round(e["numerator"] / e["denominator"], 6) for e in (ev.get("splits") or {}).values() if e.get("numerator") and e.get("denominator")}
+    born = meta.get("firstTradeDate")
+    return rows, {"div": dict(sorted(div.items())), "at": meta.get("regularMarketTime"), "fill": fill, "novol": novol,
+                  "split": dict(sorted(split.items())), "born": utc(born)[:10] if born else None}
 
 
 def ohlcv_stooq(sym):
@@ -147,7 +167,8 @@ def ohlcv_stooq(sym):
             rows.append((p[0], r2(p[2]), r2(p[3]), r2(p[4]), int(float(p[5])), r2(p[1])))
         except ValueError:
             continue
-    return rows, {"div": None, "at": None}      # stooq 는 배당을 주지 않는다. 없음(0)이 아니라 모름이다
+    # stooq 는 배당과 분할, 가격의 기록 시각을 주지 않는다. 없음(0)이 아니라 모름이다
+    return rows, {"div": None, "at": None, "fill": {}, "novol": [], "split": None, "born": None}
 
 
 def fx_yahoo():
@@ -164,27 +185,24 @@ def fx_yahoo():
         if x and x > 0 and d <= today and d not in raw:
             raw[d] = round(float(x), 2)
     d, c = unlag(list(raw), list(raw.values()))
-    return {"d": d[-KEEP:], "c": c[-KEEP:]}
+    return {"d": d[-KEEP:], "c": c[-KEEP:], "got": utc(time.time())}
 
 
-def drop_partial(rows, ccy):
-    """장이 아직 안 끝난 당일 봉은 버린다.
+def drop_partial(rows, ccy, at=None):
+    """장이 아직 안 끝났거나 마감이 확인되지 않은 당일 봉은 버린다.
 
     야후는 장중에도 그날 봉을 내주는데, 종가도 거래량도 미완성이다.
     그걸 그대로 쓰면 돌파 판정과 거래량 배수가 어긋난다.
+    at 은 정규장 마지막 가격의 기록 시각이다. 그날의 마감 시각(조기 폐장 · 지연 마감 포함)보다 앞서거나 모르면 확정으로 보지 않는다.
     """
     if not rows:
         return rows
-    if ccy == "KRW":
-        tz, close_h, close_m = ZoneInfo("Asia/Seoul"), 15, 30
-    else:
-        tz, close_h, close_m = ZoneInfo("America/New_York"), 16, 0
-    now = dt.datetime.now(tz)
-    today = now.strftime("%Y-%m-%d")
-    done = (now.hour, now.minute) >= (close_h, close_m + 5)
-    if rows[-1][0] == today and not done:
-        return rows[:-1]
-    return rows
+    now = dt.datetime.now(ZoneInfo(M.ZONE[ccy]))
+    if rows[-1][0] != now.strftime("%Y-%m-%d"):
+        return rows
+    h = M.hours(ccy, now.date())
+    done = h and now >= h[1] and at is not None and at >= h[1].timestamp()
+    return rows if done else rows[:-1]
 
 
 def fetch(sym):
@@ -201,11 +219,13 @@ def fetch(sym):
 
 def main():
     out = {"generated": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
-           "keep": KEEP, "bench": BENCH, "tickers": {}, "failed": []}
+           "keep": KEEP, "bench": BENCH, "tickers": {}, "failed": [],
+           "want": {w[1]: w[3] for w in watchlist()}}
     for sym, doc_id, name, ccy, sector in watchlist():
         try:
             got, more, src = fetch(sym)
-            rows = drop_partial(got, ccy)
+            rows, now = drop_partial(got, ccy, more["at"]), utc(time.time())
+            cut = lambda m: None if m is None else {d: a for d, a in m.items() if rows[0][0] <= d <= rows[-1][0]}
             out["tickers"][doc_id] = {
                 "sym": sym, "name": name, "ccy": ccy, "sector": sector,
                 "src": src.replace("ohlcv_", ""),
@@ -216,6 +236,9 @@ def main():
                 "v": [r[4] for r in rows],
                 "o": [r[5] for r in rows],
                 "div": None if more["div"] is None else {d: a for d, a in more["div"].items() if d >= rows[0][0]},
+                "split": None if more["split"] is None else {d: a for d, a in more["split"].items() if d >= rows[0][0]},
+                "fill": cut(more["fill"]), "novol": [d for d in more["novol"] if rows[0][0] <= d <= rows[-1][0]],
+                "got": now, "pxAt": utc(more["at"]), "born": more["born"],
             }
             if len(rows) < len(got):            # 장이 열려 있어 버린 봉. 확정 종가와 섞지 않는다
                 out["tickers"][doc_id]["live"] = {"d": got[-1][0], "px": got[-1][3], "at": more["at"]}
