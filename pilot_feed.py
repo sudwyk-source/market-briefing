@@ -18,14 +18,18 @@ px 와 meta 에만 쓴다. 사용자의 기록(trades, flows, holds, plans, sett
   kept    새 자료에서 빈 칸이 된 시가 · 거래량을 전에 받은 값으로 남긴 것 [{d, k, px, from 처음 받은 시각, at 남긴 시각}]
   gap     거래소가 열린 날인데 새로 받아도 봉이 없는 날
   short   자료가 짧은데 상장일을 받지 못해 까닭을 확인하지 못한 경우의 거래일 수
-  divAsk  같은 배당의 정정인지 다른 배당인지 알 수 없어 둘 다 남긴 것 [{d, amt, by 새로 온 날, to 새로 온 금액}]
+  div     확정 배당 {배당락일: 1주당 금액}. 수익 계산에는 이것만 쓴다
+  divSrc  이번에 출처가 준 배당 기록 그대로. 확정 배당이나 확인 대기 배당과 다를 때만 남긴다
+  divAsk  확인 대기 배당 [{was {전에 받았지만 사라진 것}, now {가까운 날에 새로 온 것}, at 처음 본 시각}]. 같은 배당의 정정인지 다른 배당인지 알 수 없어 확정에 넣지 않는다
+  divLog  같은 날의 배당 금액이 바뀐 이력 [{d, was, now, at}]
 meta/app 의 runs 에는 시장별 결과, fxRun 에는 환율의 결과를 따로 적는다.
   runs.<시장>.wait  종가를 보완해 저장했고 아직 정식 종가와 견주지 못한 날 {종목: [날짜]}
 
 기준값. 「초과」는 그 값까지 받고, 넘으면 받지 않는다는 뜻이다. 소수 계산의 끝자리 차이(EPS)는 넘은 것으로 보지 않는다.
   시계 오차      받은 시각과 가격 기록 시각은 지금보다 5분(AHEAD) 넘게 앞서면 받지 않는다
   지난 값의 정정  전에 받은 종가와 5% 초과로 다른 날이 하루라도 있거나, 1% 초과로 다른 날이 3일 이상이면 받지 않는다. 환율도 같다
-  배당의 정정    금액이 같고 날짜가 3일 안에서 옮겨진 것만 같은 배당으로 본다. 7일 안의 나머지는 둘 다 남기고 확인을 부탁한다
+  배당의 정정    전에 받은 배당이 사라지고 7일 안에 새 배당이 오면, 금액이 같아도 정정으로 단정하지 않고 둘 다 확인 대기로 둔다. 같은 날의 금액만 바뀐 것은 정정이다
+  빠진 칸 잇기    시가나 거래량이 비어 오면 최근 3거래일(달력 기준) 안의 것만 전에 받은 값으로 잇는다. 한 번 이은 값은 날이 지나도 표시를 단 채 남긴다
 """
 import argparse, datetime as dt, json, os, re, subprocess, sys, time
 from zoneinfo import ZoneInfo
@@ -38,6 +42,7 @@ FILES, BYTES, DOC = 49, 900_000, 250_000     # 화면 저장 도구가 한 번�
 AHEAD, EPS = dt.timedelta(minutes=5), 1e-9
 NEED = ("fill", "novol", "split", "pxAt")    # 수집 도구가 늘 적는 칸. 없으면 종가의 출처를 알 수 없는 옛 파일이다
 BAND = {"KRW": (.69, 1.31), "USD": (.4, 2.5)}   # 하루에 이 배수를 벗어나면 급변으로 본다. 국내는 하루 30%가 한도다
+RECENT, NEAR = 3, 7                          # 빠진 칸을 이을 수 있는 거래일 수, 같은 배당일 수 있다고 보는 날짜 차이
 WAIT = 5                                     # 보완한 종가를 정식 종가와 견주려고 새로 받아 보는 거래일 수
 
 
@@ -297,7 +302,17 @@ def asked(src):
     return {**{k: "KRW" if re.fullmatch(r"\d{6}", k) else "USD" for k in src.get("failed") or []}, **got, **(src.get("want") or {})}
 
 
-def patch(new, old, at=None):
+def recent(day, last, ccy, cal, n=RECENT):
+    """day 가 last 부터 거꾸로 센 최근 n 거래일 안인가. 봉이 빈 날도 거래일로 센다"""
+    a, k = dt.date.fromisoformat(day), 0
+    for i in range(1, apart(day, last) + 1):
+        k += is_open(ccy, a + dt.timedelta(days=i), cal) if cal["from"] <= day else 1
+        if k >= n:
+            return False
+    return day <= last
+
+
+def patch(new, old, at=None, cal=None):
     """새 자료에서 사라진 것 가운데 이어도 되는 것만 전 자료로 채운다. 채운 것은 fill 과 kept 에 남긴다"""
     new = {k: (list(x) if isinstance(x, list) else x) for k, x in new.items() if k != "live"}
     if not old or not all(isinstance(new.get(k), list) for k in KEYS) or not new["d"] or not all(real_day(x) for x in new["d"]) or len({len(new[k]) for k in KEYS}) != 1:
@@ -311,12 +326,13 @@ def patch(new, old, at=None):
             for f in KEYS:
                 new[f].insert(i, day if f == "d" else to(f, old[f][was[day]]))
             new["fill"] = {**(new.get("fill") or {}), day: {**old["fill"][day], "px": to("c", old["fill"][day]["px"])}}
-    # 있던 시가나 거래량이 비어 오면, 같은 가격 기준인 것이 확인될 때만 전의 값을 남긴다. 빠진 날이 많으면 받지 않고 미룬다(why_not)
+    # 있던 시가나 거래량이 비어 오면, 최근 거래일이고 같은 가격 기준인 것이 확인될 때만 전의 값을 남긴다. 하나라도 아니면 받지 않고 미룬다(why_not)
+    cal = cal or calendar()
     had, kept = {(x["d"], x["k"]): x for x in old.get("kept") or []}, []
     for f in "ov":
         gone = [i for i, d in enumerate(new["d"]) if d in was and lacks(new, f, i) and not lacks(old, f, was[d])]
         same = lambda i: all(num(new[q][i]) and num(old[q][was[new["d"][i]]]) and not over(new[q][i], old[q][was[new["d"][i]]] / k, .001) for q in "hlc")
-        if len(gone) <= 3 and all(same(i) for i in gone):
+        if all(same(i) and ((new["d"][i], f) in had or recent(new["d"][i], new["d"][-1], new.get("ccy") or old["ccy"], cal)) for i in gone):
             for i in gone:
                 d = new["d"][i]
                 new[f][i] = to(f, old[f][was[d]])
@@ -328,28 +344,53 @@ def patch(new, old, at=None):
     return new
 
 
-def events(old, new, first, k=1.):
-    """전에 받은 배당에 새 배당을 잇는다. 돌려주는 값: 이은 것, 같은 배당인지 알 수 없는 것, 안내할 글.
-    출처가 배당의 고유번호를 주지 않아 날짜와 금액으로만 견준다. 분명하지 않으면 지우지 않는다"""
-    out, ask, note, used = dict(new or {}), [], [], set()
-    for d, x in sorted((old or {}).items()):
-        x = round(x / k, 6)
-        if d < first or d in out and abs(out[d] - x) <= max(x, out[d]) * .005 + 1e-6:
+def events(old, ask, new, first, k=1., at=None):
+    """전에 받은 배당에 새 배당을 잇는다. old 확정 배당, ask 확인 대기, new 출처가 준 것(없으면 None), first 보관하는 첫날, k 새 분할의 배수.
+    돌려주는 값: 확정 배당, 확인 대기, 금액이 바뀐 이력, 안내할 글.
+    출처가 배당의 고유번호를 주지 않아 날짜와 금액으로만 견준다. 전에 받은 배당이 사라지고 가까운 날에 새 배당이 오면 정정인지 다른 배당인지 알 수 없다.
+    그때는 두 기록을 모두 남기되 확정에는 넣지 않는다. 출처가 둘 다 주거나 전 기록으로 되돌리면 저절로 풀린다"""
+    div = lambda x: {d: round(v / k, 6) for d, v in (x or {}).items()}
+    alike, note, log = lambda a, b: abs(a - b) <= max(a, b) * .005 + 1e-6, [], []
+    old, src = {d: x for d, x in div(old).items() if d >= first}, new or {}
+    asks = [{"was": div(g["was"]), "now": div(g["now"]), "at": g["at"]} for g in ask or [] if max([*g["was"], *g["now"]]) >= first]
+    if new is None:
+        return dict(sorted(old.items())), asks, log, note
+    groups, free = [], {d: x for d, x in src.items() if d not in old}
+    for g in asks:
+        if all(d in src for d in g["was"]):                       # 사라졌던 기록이 다시 왔다. 출처가 주는 것이 맞다
+            note.append(f"{', '.join(sorted(g['was']))} 배당이 다시 와서 확인 대기를 풂")
             continue
-        if new and d in new:
-            note.append(f"{d} 배당 금액 정정 {x:g} → {new[d]:g}")
-            continue
-        near = sorted((apart(d, e), e) for e in new or {} if e not in old and e not in used and apart(d, e) <= 7)
-        same = [e for n, e in near if n <= 3 and abs(new[e] - x) <= x * .005 + 1e-6]
-        if len(same) == 1:
-            used.add(same[0])
-            note.append(f"배당락일 정정 {d} → {same[0]}")
-            continue
-        out[d] = x
-        if near:
-            e = near[0][1]
-            ask.append({"d": d, "amt": x, "by": e, "to": new[e]})
-    return dict(sorted(out.items())), ask, note
+        old.update({d: x for d, x in g["was"].items() if d in src})
+        groups.append({"was": {d: x for d, x in g["was"].items() if d not in src}, "now": {**g["now"], **{d: src[d] for d in g["now"] if d in src}}, "at": g["at"]})
+    held = {d for g in groups for d in [*g["was"], *g["now"]]}
+    for d, x in sorted(old.items()):
+        if d in src:
+            if not alike(src[d], x):
+                log.append({"d": d, "was": x, "now": src[d], "at": at})
+                note.append(f"{d} 배당 금액 정정 {x:g} → {src[d]:g}")
+            old[d] = src[d]
+        else:
+            near = {e: v for e, v in free.items() if apart(d, e) <= NEAR}
+            if near:
+                groups.append({"was": {d: x}, "now": near, "at": at})
+                held |= {d, *near}
+                note.append(f"{d} 배당 {x:g}이 사라지고 {', '.join(f'{e} 배당 {v:g}' for e, v in sorted(near.items()))}이 새로 옴. 같은 배당의 정정인지 알 수 없어 둘 다 확인 대기로 둠")
+    # 새 배당이 이미 묶인 것과 가까우면 어느 쪽이 정정인지 모르므로 함께 묶는다. 겹치는 묶음은 하나로 합친다
+    for e, v in sorted(free.items()):
+        for g in groups:
+            if e not in g["now"] and e not in g["was"] and any(apart(d, e) <= NEAR for d in g["was"]):
+                g["now"][e] = v
+                held.add(e)
+    out = []
+    for g in groups:
+        if any(d in src for d in g["now"]):                       # 새로 왔던 배당의 날짜가 또 옮겨졌으면, 사라진 쪽은 전에 받은 것으로 넘긴다. now 는 출처가 지금 주는 것이다
+            g = {**g, "was": {**g["was"], **{d: x for d, x in g["now"].items() if d not in src}}, "now": {d: x for d, x in g["now"].items() if d in src}}
+        for q in [q for q in out if set(q["now"]) & set(g["now"]) or set(q["was"]) & set(g["was"])]:
+            out.remove(q)
+            g = {"was": {**q["was"], **g["was"]}, "now": {**q["now"], **g["now"]}, "at": min(q["at"] or "", g["at"] or "") or None}
+        out.append({"was": dict(sorted(g["was"].items())), "now": dict(sorted(g["now"].items())), "at": g["at"]})
+    sure = {d: x for d, x in {**old, **free}.items() if d not in held}
+    return dict(sorted(sure.items())), sorted(out, key=lambda g: min(g["was"])), log, note
 
 
 def merge(new, old, now):
@@ -360,13 +401,17 @@ def merge(new, old, now):
     if not old:
         return new, [], note
     k, at = split_of(new, old) or 1., now.isoformat(timespec="seconds")
-    if old.get("div"):
-        new["div"], ask, note = events(old["div"], new.get("div"), new["d"][0], k)
+    if old.get("div") or old.get("divAsk") or new.get("div") is None:
+        src = new.get("div")
+        new["div"], ask, log, note = events(old.get("div"), old.get("divAsk"), src, new["d"][0], k, at)
+        if old.get("div") is None and src is None and not ask:
+            new["div"] = None                         # 배당을 한 번도 받지 못했다. 없음(0)이 아니라 모름이다
         if ask:
             new["divAsk"] = ask
-            note += [f"{x['d']} 배당 {x['amt']:g}과 {x['by']} 배당 {x['to']:g}이 같은 배당의 정정인지 알 수 없어 둘 다 남김" for x in ask]
-    elif new.get("div") is None:
-        new["div"] = old.get("div")
+        if src is not None and src != new["div"]:
+            new["divSrc"] = src
+        if old.get("divLog") or log:
+            new["divLog"] = [*(old.get("divLog") or []), *log][-LOG:]
     if old.get("split"):
         b = new.get("split") or {}                    # 비율이 같고 며칠 안에서 날짜만 옮겨진 것은 같은 분할이다. 비율이 다르면 why_not 이 막는다
         new["split"] = dict(sorted({**{d: x for d, x in old["split"].items() if d >= new["d"][0] and not any(apart(d, e) <= 7 for e in b)}, **b}.items()))
@@ -447,7 +492,7 @@ def build(ccy, meta_doc, px, src, due, now, failed=None):
             if k not in got:
                 miss[k] = "수집 실패" if old else "새 종목인데 수집 실패"
                 continue
-            new = patch({"got": src.get("generated"), **got[k]}, old, at)
+            new = patch({"got": src.get("generated"), **got[k]}, old, at, cal)
             seen = (before.get("gap") or {}).get(k) or {}          # 앞서 본 파일에서도 비어 있던 날. 그 뒤에 새로 받은 파일에서도 비어 있으면 받는다
             skip = [d for d, x in seen.items() if when(x) and when(new.get("got")) and when(new["got"]) > when(x)]
             bad = why_not(new, old, due, ccy, max(300, src.get("keep") or KEEP), cal, now, skip)
