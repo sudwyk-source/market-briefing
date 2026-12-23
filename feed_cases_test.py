@@ -412,6 +412,7 @@ def t37():
             else: assert "새 자료에 없음" in r["miss"]["A"]
     # 거래일은 달력으로 센다. 중간 봉이 하나 비어 있으면 뒤에서 세 번째 봉이 네 번째 거래일이다
     d = bars(D1)["d"]; assert F.recent(d[-3], D1, "KRW", cal) and not F.recent(d[-4], D1, "KRW", cal)
+    for x, ok in (("2026-12-24", 1), ("2026-12-23", 1), ("2026-12-22", 0)): assert F.recent(x, "2026-12-28", "KRW", cal) == bool(ok), x          # 성탄절과 주말은 거래일로 세지 않는다
     # 한 번 이어 둔 값은 날이 지나 4번째가 되어도 출처를 단 채로 남는다
     s = Store(); o, r = s.build(src(A=put("o", -3, None))); first = o["px/A"][0]["kept"][0]; q = bars("2026-12-24"); i = q["d"].index(first["d"]); q["o"][i] = None; q["got"] = "2026-12-24T16:35:00+09:00"; q["pxAt"] = "2026-12-24T15:30:20+09:00"
     n = F.patch(q, o["px/A"][0], "x", cal); assert n["o"][i] == first["px"] and n["kept"] == [first] and q["d"].index(first["d"]) == 116
