@@ -8,7 +8,9 @@ data/ohlcv.json 은 다른 도구가 읽으므로 건드리지 않는다.
 - a          : 분할과 배당을 모두 반영한 종가(야후 adjclose). 배당 포함 수익 계산에 쓴다.
 - div, split : 날짜별 배당금과 분할 비율.
   배당 지급일은 야후가 주지 않는다. 나스닥 배당 자료는 수집 서버의 접속을 막아 쓰지 못했다.
-  종목 파일에 pay {배당락일: 지급일} 을 넣으면 account.js 가 어림한 날 대신 쓴다.
+  구한 지급일은 PAYDATES.json 의 pay {종목: {배당락일: 지급일}} 에, 출처는 src {종목: 글} 에 적는다.
+  이 파일은 손으로 채우고 여기서는 쓰지 않으므로 다시 수집해도 지워지지 않는다.
+- USDKRW.bars : 야후 봉을 날짜만 바꿔 그대로 둔 원본. 계산은 이것을 account.js 의 fxDaily 로 옮겨 쓴다.
 두 기준을 섞지 않도록, 야후에서 못 받은 종목은 다른 출처로 채우지 않고
 실패로 남긴다. 이전에 받은 파일이 있으면 그대로 둔다.
 
@@ -120,11 +122,18 @@ def ecb():
     return out
 
 
+def prev_weekday(d):
+    x = dt.date.fromisoformat(d)
+    return (x - dt.timedelta(3 if x.weekday() == 0 else 1)).isoformat()
+
+
 def unlag(d, c):
     """야후 환율 일봉의 종가는 봉이 끝날 때가 아니라 시작할 때(런던 0시 무렵)의 값이다.
-    그래서 다음 봉의 값을 그날 끝의 값으로 옮긴다. 근거는 fx_check.py 가 보여준다.
-    옮긴 값은 미국장이 끝난 뒤 확정되므로, 그날 시가 체결에는 전날 값을 써야 한다(account.js)."""
-    return d[:-1], c[1:]
+    그래서 봉 날짜의 바로 앞 평일이 끝날 때의 값으로 옮긴다. 근거는 fx_check.py 가 보여준다.
+    봉이 빠진 날의 앞 평일은 비워 둔다. 다음에 있는 봉으로 채우면 하루 이상 뒤의 값을 미리 쓰게 된다.
+    옮긴 값은 미국장이 끝난 뒤 확정되므로, 그날 시가 체결에는 전날 값을 써야 한다(account.js 의 fxDaily 와 같은 규칙)."""
+    keep = [(prev_weekday(x), v) for x, v in zip(d, c) if dt.date.fromisoformat(x).weekday() < 5]
+    return [x for x, _ in keep], [v for _, v in keep]
 
 
 def raw_bars(res):
@@ -214,7 +223,8 @@ def main():
         fd, fc = unlag(list(raw), list(raw.values()))
         fx = {"d": fd, "c": fc}
         write(os.path.join(OUT, "USDKRW.json"),
-              {"id": "USDKRW", "sym": "KRW=X", "src": "yahoo", **fx})
+              {"id": "USDKRW", "sym": "KRW=X", "src": "yahoo", **fx,
+               "bars": {"d": list(raw), "c": list(raw.values())}})
         index["fx"] = {"from": fx["d"][0], "to": fx["d"][-1], "n": len(fd),
                        "empty": empty}
         print(f"ok   USDKRW  {len(fd):5d}  {fx['d'][0]} ~ {fx['d'][-1]}")

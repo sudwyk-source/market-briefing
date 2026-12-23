@@ -22,6 +22,9 @@ def stamps():
     print("   시작 시각(런던):", Counter(dt.datetime.fromtimestamp(t, LON).strftime("%H:%M") for t in D["t"]).most_common(4))
     print("   요일:", dict(sorted(Counter(dt.date.fromisoformat(d).weekday() for d in label).items())), "(0 = 월요일)")
     print("   같은 날짜가 겹친 봉:", len(label) - len(set(label)))
+    a, b = dt.date.fromisoformat(label[0]), dt.date.fromisoformat(label[-1])
+    week = [(a + dt.timedelta(i)).isoformat() for i in range((b - a).days + 1) if (a + dt.timedelta(i)).weekday() < 5]
+    print("   봉이 빠진 평일:", *[d for d in week if d not in set(label)])
     for i in range(-6, 0):
         print("  ", dt.datetime.fromtimestamp(D["t"][i], UTC).strftime("%Y-%m-%d %H:%M UTC"), label[i], *(D[k][i] for k in "ohlc"))
 
@@ -68,13 +71,17 @@ def ecb():
     if not e:
         print("3. 유럽중앙은행 자료 없음:", X["errors"]); return
     ref = dict(zip(e["d"], e["c"]))
-    print("3. 유럽중앙은행 대조. 봉을 k칸 앞 날짜로 옮겼을 때 평균 차이(%)와 하루 변동의 상관")
+    prev = lambda d: (dt.date.fromisoformat(d) - dt.timedelta(3 if dt.date.fromisoformat(d).weekday() == 0 else 1)).isoformat()
+    print("3. 유럽중앙은행 대조. 봉을 k칸 앞 평일로 옮겼을 때 평균 차이(%)와 하루 변동의 상관")
     print("   연도    " + "".join(f"{n:>18s}" for n in ("원본(0칸)", "하루 앞(1칸)", "이틀 앞(2칸)")))
     years = sorted({d[:4] for d in label})
     for y in years + ["전체"]:
         row = []
         for k in (0, 1, 2):
-            s = [(d, c) for d, c in zip(label[:len(label) - k], D["c"][k:]) if d in ref]
+            lab = label
+            for _ in range(k):
+                lab = [prev(d) for d in lab]
+            s = [(d, c) for d, c in zip(lab, D["c"]) if d in ref]
             pick = [i for i in range(1, len(s)) if y == "전체" or s[i][0][:4] == y]
             gap = st.mean(abs(s[i][1] / ref[s[i][0]] - 1) * 100 for i in pick)
             r = corr([s[i][1] / s[i - 1][1] for i in pick], [ref[s[i][0]] / ref[s[i - 1][0]] for i in pick])
