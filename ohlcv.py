@@ -91,6 +91,15 @@ def r2(x):
     return round(float(x), 2 if abs(float(x)) >= 1 else 4)
 
 
+def last_price(meta, day, high, low):
+    """야후는 마감 뒤 몇 시간 동안 마지막 일봉의 종가 칸만 비워 둔다. 그동안 정규장 마지막 가격은 따로 준다.
+    그 가격의 날짜가 봉의 날짜와 같고 고가와 저가 사이일 때만 종가로 쓴다. 장중이면 뒤에서 drop_partial 이 그 봉을 버린다."""
+    px, at, zone = meta.get("regularMarketPrice"), meta.get("regularMarketTime"), meta.get("exchangeTimezoneName")
+    if not px or not at or not zone or not low * .9999 <= px <= high * 1.0001:
+        return None
+    return px if dt.datetime.fromtimestamp(at, ZoneInfo(zone)).strftime("%Y-%m-%d") == day else None
+
+
 def ohlcv_yahoo(sym):
     url = ("https://query1.finance.yahoo.com/v8/finance/chart/"
            f"{sym}?range=2y&interval=1d&events=div%2Csplit")
@@ -105,10 +114,11 @@ def ohlcv_yahoo(sym):
         o = (q.get("open") or [None] * len(ts))[i]
         h, l, c, v = q["high"][i], q["low"][i], q["close"][i], q["volume"][i]
         d = dt.datetime.fromtimestamp(t, dt.timezone.utc).strftime("%Y-%m-%d")
+        if c is None and i == len(ts) - 1 and h and l:
+            c = last_price(res.get("meta") or {}, d, h, l)
         if c is None or h is None or l is None:
-            if i >= len(ts) - 3:          # 최근 봉이 비어 있으면 기록에 남긴다
-                m = res.get("meta") or {}
-                print(f"빈 봉 {sym} {d} 시 {o} 고 {h} 저 {l} 종 {c} 량 {v} 현재가 {m.get('regularMarketPrice')} 시각 {m.get('regularMarketTime')} 고 {m.get('regularMarketDayHigh')} 저 {m.get('regularMarketDayLow')} 량 {m.get('regularMarketVolume')} 마지막 봉 {ts[-1]}")
+            if i >= len(ts) - 3:
+                print(f"빈 봉 {sym} {d} 고 {h} 저 {l} 종 {c}")
             continue                      # 거래 정지일 등 빈 칸은 버린다
         rows.append((d, r2(h), r2(l), r2(c), int(v or 0), r2(o) if o and o > 0 else None))
     if len(rows) < 15:

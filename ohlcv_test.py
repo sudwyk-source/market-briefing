@@ -40,4 +40,25 @@ for partial in (False, True):
     if DAYS[-1].weekday() < 5:
         assert out["fx"]["c"][-1] == 10.5 + n - 1 and out["fx"]["d"][-1] < DAYS[-1].strftime("%Y-%m-%d")
     assert out["failed"] == [] and set(out) == {"generated", "keep", "bench", "tickers", "failed", "fx", "tradingDay"}
+# 마감 뒤 종가 칸만 빈 마지막 봉. 정규장 마지막 가격이 같은 거래일의 것일 때만 쓴다
+def blank(px=100.5, at_="2026-12-22T21:00:00+00:00", hi=101, lo=99, k=0, zone="America/New_York"):
+    st = [int(dt.datetime(2026, 12, 22, 14, 30, tzinfo=dt.timezone.utc).timestamp()) - 86400 * i for i in range(n)][::-1]
+    q = {"open": [100] * n, "high": [101] * (n - 1) + [hi], "low": [99] * (n - 1) + [lo], "close": [100] * n, "volume": [5] * n}
+    q["close"][n - 1 - k] = None
+    r = {"timestamp": st, "indicators": {"quote": [q]}, "meta": {"regularMarketPrice": px, "regularMarketTime": int(dt.datetime.fromisoformat(at_).timestamp()), "exchangeTimezoneName": zone}}
+    O.get = lambda url, **kw: types.SimpleNamespace(status_code=200, json=lambda: {"chart": {"result": [r]}})
+    return O.ohlcv_yahoo("SPY")[0]
+r = blank(); assert len(r) == n and r[-1][0] == "2026-12-22" and r[-1][3] == 100.5
+r = blank(at_="2026-12-22T18:00:00+00:00"); assert r[-1][3] == 100.5                      # 일찍 닫은 날
+for x in (dict(at_="2026-12-21T21:00:00+00:00"), dict(px=None), dict(px=105), dict(hi=None), dict(at_="2026-12-23T14:40:00+00:00")):
+    r = blank(**x); assert len(r) == n - 1 and r[-1][0] == "2026-12-21", x                # 다른 날의 가격이거나 범위 밖이면 쓰지 않는다
+r = blank(k=3); assert len(r) == n - 1 and r[-1][3] == 100                                # 지난 날의 빈 칸은 채우지 않는다
+class Clock(dt.datetime):                                                                 # 장중에는 그 봉을 버린다
+    now_ = "2026-12-22T18:00:00+00:00"
+    @classmethod
+    def now(cls, tz=None): return dt.datetime.fromisoformat(cls.now_).astimezone(tz)
+keep, O.dt = O.dt, types.SimpleNamespace(datetime=Clock)
+got = [("2026-12-21", 1, 1, 1, 1, 1), ("2026-12-22", 1, 1, 1, 1, 1)]
+assert real(got, "USD")[-1][0] == "2026-12-21"; Clock.now_ = "2026-12-22T21:06:00+00:00"; assert real(got, "USD")[-1][0] == "2026-12-22"
+O.dt = keep
 print("일봉 수집 시험 통과: 시가, 배당, 환율, 장중 가격")
