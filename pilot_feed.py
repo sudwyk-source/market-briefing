@@ -203,6 +203,12 @@ def from_git(ccy, due, path, run=subprocess.run):
     return True
 
 
+def out_dir(path, ccy):
+    """화면 저장 도구는 저장소 폴더 안의 파일만 받는다. 밖을 가리키면 git 에서 제외된 폴더로 바꾼다"""
+    full = os.path.abspath(path)
+    return full if full.startswith(HERE + os.sep) else os.path.join(HERE, "pullback", "private", "feed", "out-" + ccy)
+
+
 def main(argv=None):
     p = argparse.ArgumentParser()
     p.add_argument("cmd", choices=["need", "collect", "build", "verify"])
@@ -225,6 +231,7 @@ def main(argv=None):
     if a.cmd == "need":
         print(f"{'DONE' if is_done(a.ccy, meta['data'], px, due) else 'COLLECT'} {a.ccy} 확정된 마지막 거래일 {due}")
         return 0
+    a.out = out_dir(a.out, a.ccy)
     if a.cmd == "build":
         src = None
         if not a.failed:
@@ -234,7 +241,7 @@ def main(argv=None):
         os.makedirs(a.out, exist_ok=True)
         files = []
         for path, (data, ver) in out.items():
-            f = os.path.join(os.path.abspath(a.out), path.replace("/", "-") + ".json")
+            f = os.path.join(a.out, path.replace("/", "-") + ".json")
             with open(f, "w", encoding="utf-8") as g:
                 json.dump(data, g, separators=(",", ":"), ensure_ascii=False)
             files.append({"op": "set", "path": path, "file_path": f, **({"ifVersion": ver} if ver else {})})
