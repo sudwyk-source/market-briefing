@@ -100,4 +100,10 @@ with tempfile.TemporaryDirectory() as tmp:
         run_(Stuck([old])); assert False
     except RuntimeError as e:
         assert "제시간" in str(e)
+# 권한이 없을 때는 브랜치에 있는 새 자료만 쓴다
+class R:
+    def __init__(self, out=b"", code=0): self.stdout, self.returncode = out, code
+with tempfile.TemporaryDirectory() as tmp:
+    f = os.path.join(tmp, "g.json"); g = lambda s, code=0: F.from_git("KRW", D1, f, lambda a, **k: R(json.dumps(s).encode()) if a[1] == "show" else R(code=code))
+    assert not g(old) and not g(src(), 1) and not os.path.exists(f) and g(src()) and json.load(open(f)) == src()
 print("시세 갱신 시험 통과: 휴장일, 서머타임, 미확정 종가, 실패 처리, 중복 실행 방지")

@@ -191,6 +191,18 @@ def collect(ccy, due, path, call=gh, sleep=time.sleep, tries=2, limit=480):
     return ", ".join(note) + ". 일부 자료가 모자람"
 
 
+def from_git(ccy, due, path, run=subprocess.run):
+    """수집 작업을 돌릴 권한이 없을 때. 브랜치에 이미 새 자료가 올라와 있으면 그것을 쓴다"""
+    if run(["git", "fetch", "-q", "--depth", "1", "origin", BRANCH], cwd=HERE, capture_output=True, timeout=90).returncode:
+        return False
+    r = run(["git", "show", f"FETCH_HEAD:{SRC}"], cwd=HERE, capture_output=True, timeout=30)
+    if r.returncode or not fresh(json.loads(r.stdout), ccy, due):
+        return False
+    with open(path, "wb") as f:
+        f.write(r.stdout)
+    return True
+
+
 def main(argv=None):
     p = argparse.ArgumentParser()
     p.add_argument("cmd", choices=["need", "collect", "build", "verify"])
@@ -201,7 +213,13 @@ def main(argv=None):
     now = dt.datetime.now(dt.timezone.utc)
     due = due_day(a.ccy, now)
     if a.cmd == "collect":
-        print(collect(a.ccy, due, a.file))
+        try:
+            print(collect(a.ccy, due, a.file))
+        except RuntimeError as e:
+            if not from_git(a.ccy, due, a.file):
+                print(f"수집 실패: {e}")
+                return 1
+            print(f"이미 모아 둔 자료를 씀. 수집 작업에는 접근하지 못함: {e}")
         return 0
     meta, px = docs(a.meta)["app"], docs(a.px)
     if a.cmd == "need":
