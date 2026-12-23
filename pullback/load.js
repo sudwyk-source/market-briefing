@@ -14,7 +14,8 @@ const ids = Object.keys(json('index').tickers), calendar = files => { const c = 
 // 국내 누락일 보완본이 있으면 그것을, 없으면 원본을 준다. 보완본은 2022-12-31 까지만 있으므로 그 뒤를 보는 계산에는 쓸 수 없다
 const filled = id => fs.existsSync(path.join(dir, 'filled', id + '.json')) ? merge(json('filled/' + id), PAY[id], END[id], []) : read(id);
 // 확인 기간(2023-2026)을 돌리기 전에 갖춰야 하는 것. 전체 기간을 같은 규칙으로 보완한 자료의 기록(filled/FULL.json)이 없으면 그 까닭을 돌려준다
-const confirmGap = (at = path.join(dir, 'filled', 'FULL.json')) => { if (!fs.existsSync(at)) return '확인 기간까지 보완한 자료가 없습니다. 규칙은 pullback/FILL.md 에 있습니다. 실행하지 않았습니다'; const f = JSON.parse(fs.readFileSync(at, 'utf8')), l = json('filled/LEDGER'); return f.rule === l.rule.hash && f.approved === true ? null : '보완 규칙이 고정한 판과 다르거나 사용자의 실행 승인이 적혀 있지 않습니다. 실행하지 않았습니다'; };
+// 거래량이 불확실한 봉이 남아 있으면 그 자료를 써도 되는지 사용자가 검토한 기록(FULL.json 의 volumeReview)도 있어야 한다
+const confirmGap = (at = path.join(dir, 'filled', 'FULL.json'), odd = path.join(dir, 'filled', 'ODD.json')) => { if (!fs.existsSync(at)) return '확인 기간까지 보완한 자료가 없습니다. 규칙은 pullback/FILL.md 에 있습니다. 실행하지 않았습니다'; const f = JSON.parse(fs.readFileSync(at, 'utf8')), l = json('filled/LEDGER'); const q = fs.existsSync(odd) ? JSON.parse(fs.readFileSync(odd, 'utf8')) : { unsure: [], volBad: {} }; if ((q.unsure.length || Object.values(q.volBad).flat().length) && f.volumeReview !== true) return '거래량이 불확실한 봉이 있고 그 자료를 쓸지 검토한 기록이 없습니다. 실행하지 않았습니다'; return f.rule === l.rule.hash && f.approved === true ? null : '보완 규칙이 고정한 판과 다르거나 사용자의 실행 승인이 적혀 있지 않습니다. 실행하지 않았습니다'; };
 // 환율은 원본 봉에서 만든다. 원본을 자른 시험과 실제 계산이 같은 길을 지나게 하기 위해서다
 const bars = () => json('USDKRW').bars;
 module.exports = { read, filled, confirmGap, merge, bars, fx: b => A.fxDaily(b || bars()), ids, calendar, GAP, Engine: globalThis.Engine, Account: A };

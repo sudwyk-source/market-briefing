@@ -29,36 +29,53 @@ test('12차 N09. 마지막 날짜 뒤, 첫 날짜 앞, 연속으로 빠진 날�
   const e = G1(); e.v = [0, 0, 0]; assert.match(why(e, { '2020-03-09': flat(100) })[0], /견줄 종가가 없음/); const m = G1(); m.c[2] = m.h[2] = 200; assert.match(why(m, { '2020-03-09': flat(120) })[0], /2020-03-10/);                              // 뒤의 종가와도 견준다
 });
 test('12차 N10. 보완 규칙과 원본, 결과가 해시로 고정돼 있고 38건 모두 다른 출처와 맞는다', () => {
-  const l = J('filled/LEDGER.json'), rows = Object.entries(l.rows).flatMap(([id, r]) => r.map(x => ({ id, ...x }))); assert.deepStrictEqual(l.rule, { version: 3, hash: F.ruleHash(), limit: .3 }); assert.strictEqual(F.VERSION, 3); assert.strictEqual(rows.length, 38); assert(rows.every(x => x.now && x.src && x.why && x.raw));
+  const l = J('filled/LEDGER.json'), rows = Object.entries(l.rows).flatMap(([id, r]) => r.map(x => ({ id, ...x }))); assert.deepStrictEqual(l.rule, { version: 4, hash: F.ruleHash(), limit: .3 }); assert.strictEqual(F.VERSION, 4); assert.strictEqual(rows.length, 38); assert(rows.every(x => x.now && x.src && x.why && x.raw));
   for (const x of rows) { assert(x.also.daum.px <= 1 && x.also.daum.vol && x.also.fchart.px === 0 && x.also.fchart.vol, x.id + x.d); assert.strictEqual(Object.values(x.split).reduce((s, k) => s * k, 1), x.volK); }
   assert.deepStrictEqual(rows.filter(x => x.volK === 50).map(x => [x.id, x.d]), [['005930', '2017-09-22'], ['005930', '2017-09-26'], ['005930', '2017-12-20']]); assert.deepStrictEqual(l.left, { '000660': { halt: [], unknown: [] }, '005930': { halt: ['2018-04-30', '2018-05-02', '2018-05-03'], unknown: [] } });
   assert(rows.every(x => !x.was || x.was[4] === 0), '거래가 있던 봉을 바꿈');
 });
 test('12차 N10. 확인 기간까지 보완한 자료와 승인 기록이 없으면 확인을 시작하지 않는다', () => {
-  const L = require('./load.js'), os = require('os'), at = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'fill-')), 'FULL.json'), put = o => { fs.writeFileSync(at, JSON.stringify(o)); return L.confirmGap(at); }; assert.match(L.confirmGap(), /실행하지 않았습니다/);      // 실제 폴더에는 아직 없다
+  const L = require('./load.js'), os = require('os'), at = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'fill-')), 'FULL.json'), put = o => { fs.writeFileSync(at, JSON.stringify(o)); return L.confirmGap(at, at + 'x'); }; assert.match(L.confirmGap(), /실행하지 않았습니다/);      // 실제 폴더에는 아직 없다
   assert.match(put({ rule: 'x', approved: true }), /다르거나/); assert.match(put({ rule: F.ruleHash() }), /다르거나/); assert.strictEqual(put({ rule: F.ruleHash(), approved: true }), null); assert.strictEqual(L.filled('005930').d.at(-1), '2022-12-29'); assert.strictEqual(JSON.stringify(L.filled('NVDA')), JSON.stringify(L.read('NVDA')));
 });
-// ── 사용자 결정(2026-12-24): 시가나 종가가 고가 · 저가 밖인 봉은 네이버와 다음의 값이 같을 때만 바꾼다 ──
-const OD = '2020-03-06', OB = [101, 105, 99, 104, 70], bad = () => { const f = base(); f.c[1] = 80; return f; }, swap = (n, d, f = bad(), found = {}) => F.fill(f, found, F.calendar, { [OD]: { naver: n, daum: d } });
-test('판 3. 두 출처의 다섯 값이 모두 같으면 봉 전체를 바꾸고 원래 봉을 적는다. 원본은 그대로다', () => {
-  const f = bad(), s = JSON.stringify(f), { g, log } = swap(OB, [...OB], f); assert.strictEqual(JSON.stringify(f), s); assert.deepStrictEqual(['o', 'h', 'l', 'c', 'v'].map(k => g[k][1]), OB); assert.strictEqual(g.d.length, 3); assert.deepStrictEqual([g.swap, g.fill, g.miss], [[OD], [], []]);
-  assert.deepStrictEqual([log[0].was, log[0].raw, log[0].daum, log[0].now, log[0].why], [[100, 110, 90, 80, 5], OB, OB, OB, '원본의 시가나 종가가 고가 · 저가 밖']);
+// ── 사용자 결정(2026-12-24): 시가나 종가가 고가 · 저가 밖인 봉은 두 출처의 네 가격과 조정 기준이 같을 때만 종가를 바꾼다. 거래량은 고르거나 평균을 내지 않는다 ──
+const OD = '2020-03-06', OB = [100, 110, 90, 104, 70], NB = [100, 110, 90, 100, 9], ND = { '2020-03-05': { naver: NB, daum: NB }, '2020-03-10': { naver: NB, daum: NB } }, bad = () => { const f = base(); f.c[1] = 80; return f; }, swap = (n, d, f = bad(), found = {}, near = ND) => F.fill(f, found, F.calendar, { [OD]: { naver: n, daum: d, near } }), no = (r, w) => { assert.match(r.log[0].refused + '', w); assert.strictEqual(r.log[0].now, null); assert.deepStrictEqual([r.g.c[1], r.g.v[1], r.g.swap, r.g.miss], [80, 5, undefined, []]); };
+test('판 4. 네 가격과 조정 기준이 같으면 종가만 바꾸고 고치기 전과 뒤, 두 출처의 값을 모두 적는다. 원본은 그대로다', () => {
+  const f = bad(), s = JSON.stringify(f), { g, log } = swap(OB, [...OB], f); assert.strictEqual(JSON.stringify(f), s); assert.deepStrictEqual(['o', 'h', 'l', 'c', 'v'].map(k => g[k][1]), [100, 110, 90, 104, 5]); assert.deepStrictEqual([g.d.length, g.swap, g.fill, g.miss], [3, [OD], [], []]);
+  assert.deepStrictEqual([log[0].was, log[0].now, log[0].naver, log[0].daum, log[0].vol, log[0].why], [[100, 110, 90, 80, 5], [100, 110, 90, 104, 5], OB, OB, { state: 'unsure', used: 5, naver: 70, daum: 70 }, '원본의 시가나 종가가 고가 · 저가 밖']);
 });
-test('판 3. 하나라도 다르거나 받지 못했거나 받은 값도 이상하면 원본을 그대로 둔다', () => {
-  for (let i = 0; i < 5; i++) { const q = [...OB]; q[i] += 1; const { g, log } = swap(OB, q); assert.match(log[0].refused + '', /두 출처의 값이 다름/); assert.strictEqual(log[0].now, null); assert.deepStrictEqual([g.c[1], g.v[1], g.swap, g.miss], [80, 5, undefined, []]); }
-  for (const [a, b] of [[OB, null], [null, OB], [null, null]]) assert.match(swap(a, b).log[0].refused + '', /받지 못한 출처/); assert.match(F.fill(bad(), {}).log[0].refused + '', /받지 못한 출처/);
-  const low = [101, 105, 99, 98, 70], far = [140, 141, 139, 140, 70]; assert.match(swap(low, low).log[0].refused + '', /범위/); assert.match(swap(far, far).log[0].refused + '', /30%/); const z = [101, 105, 99, 104, 0]; assert.match(swap(z, z).log[0].refused + '', /빈 값/);
+test('판 4. 거래량은 어떤 경우에도 원본을 둔다. 원본과 두 출처가 모두 같을 때만 확실하다고 적는다', () => {
+  for (const [a, b, w] of [[5, 5, 'same'], [70, 70, 'unsure'], [5, 67, 'unsure'], [70, 5, 'unsure'], [70, 67, 'unsure']]) { const { g, log } = swap([...OB.slice(0, 4), a], [...OB.slice(0, 4), b]); assert.deepStrictEqual([g.c[1], g.v[1], g.swap, log[0].vol], [104, 5, [OD], { state: w, used: 5, naver: a, daum: b }]); }
 });
-test('판 3. 정상 봉과 거래가 없는 봉은 두 출처가 같아도 이 규칙으로 바꾸지 않는다. 시가가 벗어난 봉과 경계값도 가른다', () => {
-  assert.deepStrictEqual(swap(OB, OB, base()).log, []); const z = bad(); z.v[1] = 0; assert.deepStrictEqual(swap(OB, OB, z).log, []); const o = base(); o.o[1] = 111; assert.deepStrictEqual(swap(OB, OB, o).g.swap, [OD]); const e = base(); e.c[1] = 90; e.o[1] = 110; assert.deepStrictEqual(swap(OB, OB, e).log, []);
+test('판 4. 종가가 범위 안에 있어도 시가 · 고가 · 저가가 두 출처와 같고 종가만 다르면 같은 규칙으로 바꾼다', () => {
+  const f = base(); f.c[1] = 95; const { g, log } = swap(OB, OB, f); assert.deepStrictEqual([g.c[1], g.v[1], g.swap, log[0].why], [104, 5, [OD], '원본의 종가만 두 출처와 다름']); const h = base(); h.c[1] = 95; h.l[1] = 91; assert.match(swap(OB, OB, h).log[0].refused + '', /다른 가격도/); const z = base(); z.c[1] = 95; const q = [...OB]; q[3] = 103; assert.match(swap(OB, q, z).log[0].refused + '', /두 출처의 가격이 다름/);
+  const k = base(); k.c = [100, 60, 60]; k.l = [90, 50, 50]; k.h = [110, 110, 110]; const u = [100, 110, 50, 100, 5], n = { '2020-03-05': ND['2020-03-05'], '2020-03-10': { naver: u, daum: u } }, w = F.fill(k, { [D]: [101, 105, 99, 102, 7] }, F.calendar, { '2020-03-10': { naver: u, daum: u, near: n } }); assert.strictEqual(w.log.find(x => x.d === D).now, null);      // 틀린 것으로 찾은 종가는 옆날을 견주는 기준에서 뺀다. 여기서는 남은 60 과 달라 거부된다
+});
+test('판 4. 가격이 하나라도 다르거나 받지 못했거나 받은 값도 이상하면 원본을 그대로 둔다', () => {
+  for (let i = 0; i < 4; i++) { const q = [...OB]; q[i] += 1; no(swap(OB, q), /두 출처의 가격이 다름/); no(swap(q, OB), /두 출처의 가격이 다름/); if (i < 3) no(swap(q, q), /다른 가격도 원본과 다름/); }
+  for (const [a, b] of [[OB, null], [null, OB], [null, null]]) no(swap(a, b), /받지 못한 출처/); no(F.fill(bad(), {}), /받지 못한 출처/);
+  const z = [...OB.slice(0, 4), 0]; no(swap(z, z), /거래량이 빈/); no(swap(OB, z), /거래량이 빈/); const low = [100, 110, 90, 89, 70]; no(swap(low, low), /범위/); const f = bad(); f.h[1] = 150; const far = [100, 150, 90, 140, 70]; no(swap(far, far, f), /30%/);
+});
+test('판 4. 앞뒤 거래일의 가격이 원본과 두 출처에서 모두 같지 않으면 조정 기준이 다를 수 있어 바꾸지 않는다', () => {
+  const half = NB.map((v, i) => i < 4 ? v / 2 : v), w = /조정 기준/, put = (k, o) => ({ ...ND, [k]: { ...ND[k], ...o } }); for (const n of [{}, undefined, { '2020-03-05': ND['2020-03-05'] }, { '2020-03-10': ND['2020-03-10'] }, put('2020-03-05', { daum: half }), put('2020-03-10', { naver: half }), put('2020-03-10', { daum: null })]) no(n === undefined ? F.fill(bad(), {}, F.calendar, { [OD]: { naver: OB, daum: OB } }) : swap(OB, OB, bad(), {}, n), w);
+  assert.deepStrictEqual(swap(OB, OB, bad(), {}, put('2020-03-10', { daum: [100, 110, 90, 100, 1] })).g.swap, [OD]);      // 옆날의 거래량은 가격 조정 기준과 상관없다
+  const z = bad(); z.v[2] = 0; no(swap(OB, OB, z), w); const o = bad(); o.c[2] = 80; assert(swap(OB, OB, o).log.every(x => w.test(x.refused + '') || /받지 못한/.test(x.refused + '')));      // 거래가 없거나 스스로 틀린 옆날은 확인에 쓰지 않는다
+  const m = { ...base(), d: ['2020-03-04', '2020-03-05', OD, '2020-03-10'], o: [100, 100, 100, 100], h: [110, 110, 110, 110], l: [90, 90, 90, 90], c: [100, 95, 80, 100], v: [5, 5, 5, 5] }, b = { naver: NB, daum: NB }, N = { '2020-03-04': b, '2020-03-05': b, '2020-03-10': b, [OD]: { naver: OB, daum: OB } }; assert.deepStrictEqual(F.fill(m, {}, F.calendar, { '2020-03-05': { ...b, near: N }, [OD]: { naver: OB, daum: OB, near: N } }).g.swap, ['2020-03-05', OD]);      // 잇달아 틀린 두 날이 서로를 막지 않는다
+});
+test('판 3. 정상 봉과 거래가 없는 봉은 두 출처가 같아도 이 규칙으로 바꾸지 않는다. 경계값도 정상이다', () => {
+  assert.match(swap([100, 110, 90, 100, 5], [100, 110, 90, 100, 5], base()).log[0].refused + '', /종가가 두 출처와 같음/); const z = bad(); z.v[1] = 0; assert.deepStrictEqual(swap(OB, OB, z).log, []); const e = base(); e.c[1] = 90; e.o[1] = 110; assert.deepStrictEqual(F.odd(e), []); const o = base(); o.o[1] = 111; assert.deepStrictEqual(F.odd(o), [OD]); assert.match(swap(OB, OB, o).log[0].refused + '', /다른 가격도/);
 });
 test('판 3. 범위를 벗어난 종가는 옆날을 채울 때의 기준이 되지 않고, 바꾼 종가는 기준이 된다', () => {
-  const f = bad(); f.c[1] = 200; f.c[2] = 130; f.h[2] = 130; assert.deepStrictEqual(F.fill(f, { [D]: [101, 105, 99, 102, 7] }).log.map(x => [x.d, !!x.now]), [[OD, false], [D, true]]);
-  const u = [120, 121, 119, 120, 7], q = [150, 151, 149, 150, 7]; f.c[2] = 125; assert.deepStrictEqual(swap(u, u, f, { [D]: q }).log.map(x => [x.d, !!x.now]), [[OD, true], [D, true]]); assert.deepStrictEqual(F.fill(f, { [D]: q }).log.map(x => !!x.now), [false, false]);
+  const f = bad(); f.c[1] = 200; f.c[2] = f.h[2] = 130; assert.deepStrictEqual(F.fill(f, { [D]: [101, 105, 99, 102, 7] }).log.map(x => [x.d, !!x.now]), [[OD, false], [D, true]]);
+  f.h[1] = 125; f.c[2] = 125; const u = [100, 125, 90, 120, 7], q = [150, 151, 149, 150, 7], n = { ...ND, '2020-03-10': { naver: [100, 130, 90, 125, 1], daum: [100, 130, 90, 125, 1] } }; assert.deepStrictEqual(swap(u, u, f, { [D]: q }, n).log.map(x => [x.d, !!x.now]), [[OD, true], [D, true]]); assert.deepStrictEqual(F.fill(f, { [D]: q }).log.map(x => !!x.now), [false, false]);
 });
-test('판 3. 2022년까지는 바뀌는 봉이 없고, 전 기간에서 찾은 봉과 결정 기록이 원본에서 다시 만든 것과 같다', () => {
+test('판 4. 거래량이 불확실한 봉이 있으면 검토 기록 없이 확인 기간을 시작하지 않는다', () => {
+  const L = require('./load.js'), t = fs.mkdtempSync(path.join(require('os').tmpdir(), 'odd-')), a = path.join(t, 'FULL.json'), b = path.join(t, 'ODD.json'), put = (o, u, w = {}) => { fs.writeFileSync(a, JSON.stringify({ rule: F.ruleHash(), approved: true, ...o })); fs.writeFileSync(b, JSON.stringify({ unsure: u, volBad: w })); return L.confirmGap(a, b); }; assert.match(put({}, [['x', OD]]), /거래량이 불확실/); assert.match(put({ volumeReview: 'yes' }, [['x', OD]]), /거래량이 불확실/); assert.strictEqual(put({ volumeReview: true }, [['x', OD]]), null); assert.strictEqual(put({}, [], { x: [] }), null); assert.match(put({}, [], { x: [[OD, 1, 9, 9]] }), /거래량이 불확실/); assert.match(put({ volumeReview: true, approved: false }, [['x', OD]]), /승인/);
+});
+test('판 4. 2022년까지는 바뀌는 봉이 없고, 전 기간에서 찾은 봉과 결정 기록이 원본에서 다시 만든 것과 같다', () => {
   for (const id of ['000660', '005930']) assert.deepStrictEqual([F.odd(F.cut(J(id + '.json'))), J(`filled/${id}.json`).swap], [[], undefined]);
   if (!fs.existsSync(path.join(DIR, 'filled', 'ODD.json'))) return;      // 검토용 자료에는 2023년 뒤의 시세가 없어 이 파일도 없다
-  const o = J('filled/ODD.json'), k = J('KRXODD.json').days; assert.deepStrictEqual(o, F.odds()); assert.strictEqual(o.rule, F.ruleHash()); for (const id of Object.keys(k)) { assert.deepStrictEqual(o.rows[id].map(x => x.d), F.odd(J(id + '.json'))); for (const x of o.rows[id]) assert.strictEqual(!!x.now, JSON.stringify(k[id][x.d].naver) === JSON.stringify(k[id][x.d].daum) && !!k[id][x.d].naver && !x.refused); }
+  const o = J('filled/ODD.json'), k = J('KRXODD.json').days; assert.deepStrictEqual(o, JSON.parse(JSON.stringify(F.odds()))); assert.deepStrictEqual(o.rule, { version: 4, hash: F.ruleHash() }); assert.strictEqual(o.volumeReview, false); assert(Object.values(o.volBad).flat().every(m => m[0] > '2022-12-31' && Math.abs(m[1] / m[2] - 1) > .02)); assert(Object.values(k).every(v => Object.keys(v).every(d => d > '2022-12-31')), '확정한 구간에 틀린 종가가 있음');
+  for (const id of Object.keys(k)) { const f = J(id + '.json'); assert.deepStrictEqual(o.rows[id].map(x => x.d), Object.keys(k[id]).sort()); assert(F.odd(f).every(d => k[id][d])); for (const x of o.rows[id]) { const i = f.d.indexOf(x.d), [n, d] = [k[id][x.d].naver, k[id][x.d].daum]; assert.deepStrictEqual(x.was, ['o', 'h', 'l', 'c', 'v'].map(c => f[c][i])); if (x.now) assert.deepStrictEqual(x.now, [...x.was.slice(0, 3), n[3], x.was[4]]); assert.strictEqual(!!x.now, !x.refused); assert.strictEqual(o.unsure.some(u => u[0] === id && u[1] === x.d), n[4] !== x.was[4] || d[4] !== x.was[4]); } }
 });
 console.log(`국내 누락일 보완본 시험 ${n}개 모두 통과`);

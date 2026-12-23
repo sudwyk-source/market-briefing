@@ -30,15 +30,28 @@ function wrong(f, d, [o, h, l, c, v], good, cal) {
 }
 // 거래가 있는데 시가나 종가가 그날의 고가와 저가 밖에 있는 봉의 날짜. 원본의 종가가 틀린 봉이다
 const odd = f => f.d.filter((d, i) => f.v[i] > 0 && !(f.l[i] <= Math.min(f.o[i], f.c[i]) && Math.max(f.o[i], f.c[i]) <= f.h[i]));
-// found 는 빠진 날의 네이버 봉, two 는 범위를 벗어난 날의 {naver, daum} 봉이다. 벗어난 봉은 두 출처의 다섯 값이 모두 같고 아래 검사도 통과할 때만 통째로 바꾼다. 아니면 원본을 그대로 둔다
+// found 는 빠진 날의 네이버 봉, two 는 범위를 벗어난 날의 {naver, daum} 봉이다. 벗어난 봉은 swapWhy 와 아래 검사를 모두 통과할 때만 종가를 바꾼다. 아니면 원본을 그대로 둔다
+// 종가가 범위 안에 있어도 시가 · 고가 · 저가는 두 출처와 같고 종가만 다르면 같은 오류로 보고 같은 규칙을 쓴다. 그런 날은 krx_odd.py 가 찾아 two 에 넣는다
+// 거래량은 어느 봉에서도 바꾸지 않는다. 원본과 두 출처의 거래량이 모두 같지 않으면 vol.state 에 unsure 를 적는다. 평균을 내거나 한쪽을 고르지 않는다
+// 바꿀 수 없는 까닭. 두 출처의 네 가격이 같고, 원본의 시가 · 고가 · 저가도 그와 같고, 앞뒤 거래일의 네 가격이 원본과 두 출처에서 모두 같아야 한다(가격 조정 기준이 같다는 확인). 앞과 뒤에 견준 날이 하나씩은 있어야 한다
+function swapWhy(f, d, was, q, out) {
+  const same = (a, b, n = 4) => a && b && a.slice(0, n).every((v, j) => v === b[j]), x = q.naver, y = q.daum, e = [];
+  if (!x || !y) return ['받지 못한 출처가 있음'];
+  if (!same(x, y)) e.push('두 출처의 가격이 다름'); else if (!same(x, was, 3)) e.push('종가 말고 다른 가격도 원본과 다름'); else if (x[3] === was[3]) e.push('원본의 종가가 두 출처와 같음');
+  if (!(x[4] > 0 && y[4] > 0)) e.push('거래량이 빈 출처가 있음');
+  const near = Object.entries(q.near || {}).filter(([k]) => !out.has(k) && f.v[f.d.indexOf(k)] > 0), at = k => { const i = f.d.indexOf(k); return ['o', 'h', 'l', 'c'].map(c => f[c][i]); };
+  if (!near.some(([k]) => k < d) || !near.some(([k]) => k > d) || !near.every(([k, n]) => same(at(k), n.naver) && same(at(k), n.daum))) e.push('가격 조정 기준이 같은지 확인하지 못함');
+  return e;
+}
 function fill(f, found, cal = calendar, two = {}, to = TO) {
-  const g = { ...f, miss: [] }, rows = new Map(f.d.map((d, i) => [d, K.map(k => f[k][i])])), log = [], out = new Set(odd(f)), swap = [], good = f.d.map((d, i) => [d, f.c[i], f.v[i]]).filter(x => x[2] > 0 && x[1] > 0 && !shut(x[0], cal) && !out.has(x[0]));
+  const g = { ...f, miss: [] }, rows = new Map(f.d.map((d, i) => [d, K.map(k => f[k][i])])), log = [], range = new Set(odd(f)), out = new Set([...range, ...Object.keys(two).filter(d => rows.get(d)?.[4] > 0)]), swap = [], good = f.d.map((d, i) => [d, f.c[i], f.v[i]]).filter(x => x[2] > 0 && x[1] > 0 && !shut(x[0], cal) && !out.has(x[0]));
   // 날짜순으로 본다. 앞날을 채웠으면 그 종가가 다음 날의 기준이 된다
-  for (const [d, x, q] of [...Object.entries(found).filter(([d]) => !out.has(d)), ...[...out].map(d => [d, two[d]?.naver || null, two[d] || {}])].sort((a, b) => a[0] < b[0] ? -1 : 1)) {
+  for (const [d, x, q] of [...Object.entries(found).filter(([d]) => !out.has(d)), ...[...out].map(d => [d, null, two[d] || {}])].sort((a, b) => a[0] < b[0] ? -1 : 1)) {
     if (d > to) continue;
     if (q) {
-      const y = x && [...x.slice(0, 4), Math.round(x[4] * ratio(f, d))], e = !x || !q.daum ? ['받지 못한 출처가 있음'] : K.some((_, j) => x[j] !== q.daum[j]) ? ['두 출처의 값이 다름'] : wrong(f, d, y, good, cal);
-      log.push({ d, src: 'naver', was: rows.get(d), raw: x, daum: q.daum || null, volK: ratio(f, d), now: e.length ? null : y, why: '원본의 시가나 종가가 고가 · 저가 밖', ...(e.length && { refused: e }) });
+      const was = rows.get(d), e = swapWhy(f, d, was, q, out), y = e.length ? null : [...was.slice(0, 3), q.naver[3], was[4]];
+      if (y) e.push(...wrong(f, d, y, good, cal));
+      log.push({ d, was, now: e.length ? null : y, naver: q.naver || null, daum: q.daum || null, vol: { state: q.naver?.[4] === was[4] && q.daum?.[4] === was[4] ? 'same' : 'unsure', used: was[4], naver: q.naver?.[4] ?? null, daum: q.daum?.[4] ?? null }, why: range.has(d) ? '원본의 시가나 종가가 고가 · 저가 밖' : '원본의 종가만 두 출처와 다름', ...(e.length && { refused: e }) });
       if (!e.length) { rows.set(d, y); swap.push(d); good.push([d, y[3]]); good.sort((a, b) => a[0] < b[0] ? -1 : 1); }
       continue;
     }
@@ -53,8 +66,9 @@ function fill(f, found, cal = calendar, two = {}, to = TO) {
 // 보완 규칙의 판. 규칙을 고치면 VERSION 을 올리고 보완본을 다시 만든다. 아래 함수의 글이나 한도가 바뀌면 해시가 달라져 시험이 알린다
 // 판 1 은 12차 검토 전의 규칙이다. 판 2 는 주말과 휴장일을 달력으로 막고, 마지막 날짜 뒤와 연속으로 빠진 날도 직전 정상 종가와 견준다
 // 판 3 은 시가나 종가가 고가 · 저가 밖인 봉을 두 출처가 같을 때만 바꾸고(2026-12-24 사용자 결정), 그런 종가를 견주는 기준에서 뺀다. 2022년까지는 해당하는 봉이 없어 결과가 판 2 와 같다
-const VERSION = 3, sha = x => crypto.createHash('sha256').update(typeof x === 'string' ? x : JSON.stringify(x)).digest('hex').slice(0, 16);
-const ruleHash = () => sha([ratio, weekend, shut, wrong, odd, fill].map(f => String(f).replace(/\r/g, '')).join('\n') + `|${LIMIT}|${TO}|${K}`);
+// 판 4 는 두 출처의 네 가격과 조정 기준이 같으면 종가만 바꾼다(2026-12-24 사용자 결정). 거래량은 바꾸지 않고, 원본과 두 출처가 모두 같지 않으면 불확실로 적는다. 종가만 틀리고 범위 안에 있는 봉에도 같은 규칙을 쓴다
+const VERSION = 4, sha = x => crypto.createHash('sha256').update(typeof x === 'string' ? x : JSON.stringify(x)).digest('hex').slice(0, 16);
+const ruleHash = () => sha([ratio, weekend, shut, wrong, odd, swapWhy, fill].map(f => String(f).replace(/\r/g, '')).join('\n') + `|${LIMIT}|${TO}|${K}`);
 const pure = f => ({ id: f.id, ccy: f.ccy, split: Object.fromEntries(Object.entries(f.split || {}).filter(([d]) => d <= TO)), d: f.d, ...Object.fromEntries(K.map(k => [k, f[k]])) });      // 원본의 해시는 계산에 쓰는 칸만으로 낸다
 // 다른 출처(KRXSOURCE.json)와 견준 결과. px 는 시가 · 고가 · 저가 · 종가 가운데 가장 큰 차이(원), vol 은 거래량이 같은가. 다음은 분할 전 가격을 그때 값으로 주므로 비율로 나눈다
 function second(id, x) {
@@ -79,10 +93,13 @@ function build() {
     gone: [...x.keys()].filter(k => !y.has(k)).map(k => ({ k, ...px(x.get(k)) })), born: [...y.keys()].filter(k => !x.has(k)).map(k => ({ k, ...px(y.get(k)) })), moved: both.filter(k => Math.abs(x.get(k).px / y.get(k).px - 1) > 1e-9).map(k => ({ k, was: px(x.get(k)), now: px(y.get(k)) })), resized: both.filter(k => Math.abs(x.get(k).amt - y.get(k).amt) > .005).length } } };
 }
 // 전 기간에서 범위를 벗어난 봉마다 바꿀지 정한 기록. 봉의 값만 본다
-const odds = () => { const q = raw('KRXODD'); return { note: '원본은 고치지 않는다. 전체 기간의 보완본을 만들 때 now 를 쓴다', rule: ruleHash(), cols: K, rows: Object.fromEntries(Object.entries(q.days).map(([id, two]) => [id, fill(raw(id), {}, calendar, two, '9999-12-31').log])) }; };
-module.exports = { odd, odds, fill, wrong, ratio, build, cut, shut, calendar, rest, ruleHash, VERSION };
+// data = 자료의 판(원본과 받은 값의 해시), unsure = 종가를 고친 봉 가운데 거래량이 불확실한 것, volBad = 종가와 상관없이 원본의 거래량이 네이버와 2% 넘게 다른 날 [날짜, 원본, 네이버, 다음]. 고치지 않는다. 둘 가운데 하나라도 있고 검토 기록이 없으면 load.js 의 confirmGap 이 확인 기간을 막는다. history = 규칙마다의 결정
+const HISTORY = [{ version: 3, at: '2026-12-24', rule: '네 가격과 거래량이 모두 같을 때만 봉을 바꿈', commit: '3c96420', swapped: 2, kept: 2 }, { version: 4, at: '2026-12-24', rule: '네 가격과 조정 기준이 같으면 종가만 바꿈. 거래량은 원본을 두고, 원본과 두 출처가 모두 같지 않으면 불확실로 적음. 범위 안에서 종가만 틀린 봉도 같게 다룸' }];
+const odds = () => { const q = raw('KRXODD'), rows = Object.fromEntries(Object.entries(q.days).map(([id, two]) => [id, fill(raw(id), {}, calendar, two, '9999-12-31').log])), all = Object.entries(rows).flatMap(([id, l]) => l.map(x => ({ id, ...x })));
+  return { note: '원본은 고치지 않는다. was 는 원본, now 는 고친 봉이다. 전체 기간의 보완본을 만들 때 now 를 쓴다', rule: { version: VERSION, hash: ruleHash() }, data: { input: Object.fromEntries(Object.keys(rows).map(id => [id, sha(pure(raw(id)))])), source: sha([q.days, q.vol]), at: q.at }, cols: K, rows, unsure: all.filter(x => x.vol.state !== 'same').map(x => [x.id, x.d]), volBad: Object.fromEntries(Object.entries(q.vol).map(([id, x]) => [id, x.mine.filter(m => m[0] > TO)])), volumeReview: false, history: HISTORY.map(h => h.version === VERSION ? { ...h, swapped: all.filter(x => x.now).length, kept: all.filter(x => !x.now).length } : h) }; };
+module.exports = { odd, odds, swapWhy, fill, wrong, ratio, build, cut, shut, calendar, rest, ruleHash, VERSION };
 if (require.main === module && process.argv.includes('--odd')) {
-  const o = odds(); fs.writeFileSync(path.join(OUT, 'ODD.json'), JSON.stringify(o)); for (const [id, l] of Object.entries(o.rows)) console.log(id, '바꿈', l.filter(x => x.now).length, '그대로', l.filter(x => x.refused).map(x => x.d + ' ' + x.refused).join('; ') || '없음');
+  const o = odds(); fs.writeFileSync(path.join(OUT, 'ODD.json'), JSON.stringify(o)); for (const [id, l] of Object.entries(o.rows)) console.log(id, '바꿈', l.filter(x => x.now).length, '그대로', l.filter(x => x.refused).map(x => x.d + ' ' + x.refused).join('; ') || '없음', '| 거래량 불확실', l.filter(x => x.vol.state !== 'same').map(x => x.d).join() || '없음');
 } else if (require.main === module) {
   const { made, led } = build(), out = { ...Object.fromEntries(Object.entries(made).map(([k, v]) => [k, v])), LEDGER: led };
   if (process.argv.includes('--check')) { const bad = Object.keys(out).filter(k => fs.readFileSync(path.join(OUT, k + '.json'), 'utf8') !== JSON.stringify(out[k])); if (bad.length) { console.error('다름: ' + bad); process.exit(1); } console.log('보완본이 원본에서 다시 만든 것과 같음'); }
