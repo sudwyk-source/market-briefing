@@ -8,7 +8,7 @@
 // node pullback/run.js --confirm         확인 기간 2023-2026. 규칙을 확정한 뒤 한 번만 쓴다
 //
 // 전략 파일은 (ctx) => [{ name, run(list) }] 를 내보낸다. run 은 simulate 와 같은 모양을 돌려준다.
-const fs = require('fs'), path = require('path'), { read, fx: rates, ids, Engine: E, Account: A } = require('./load.js');
+const fs = require('fs'), path = require('path'), { read, fx: rates, ids, calendar, Engine: E, Account: A } = require('./load.js');
 const arg = process.argv, O = arg.includes('--confirm') ? { from: '2023-01-01', to: '2026-12-31' } : { from: '2016-01-01', to: '2022-12-31' };
 const word = k => arg.includes(k) ? arg[arg.indexOf(k) + 1] : null;
 if (word('--start')) O.start = +word('--start').replace(/,/g, '');
@@ -17,7 +17,7 @@ if (word('--min')) {
   O.min = E.checkMin({ type: krw ? 'krw' : 'pct', value: parseFloat(w) });
   if (krw && O.min.value && !O.start) throw new Error('고정금액은 --start 로 시작 금액을 함께 넣어야 합니다');
 }
-const all = ids.map(read).map(A.prep), fx = rates(), by = id => all.find(t => t.id === id), R = E.DEFAULTS;
+const files = ids.map(read), all = files.map(A.prep), fx = rates(), by = id => all.find(t => t.id === id), R = E.DEFAULTS;
 const sets = {
   '관심 종목 (레버리지 제외)': all.filter(t => t.sector !== '레버리지' && t.id !== 'SPY'),
   '지수 ETF (SPY · QQQ · SOXX)': ['SPY', 'QQQ', 'SOXX'].map(by),
@@ -34,6 +34,7 @@ function build(O, fx = rates()) {
   return [...(extra ? extra(ctx) : []), { name: 'C', run: l => ctx.sim(l, A.strategyC(R, by('SPYM'))) }].sort((a, b) => a.name < b.name ? -1 : 1)
     .concat({ name: '같은 종목 보유', run: l => A.hold(l, fx, O) }, { name: 'SPY 보유', run: () => A.hold([by('SPY')], fx, O) });
 }
+O.calendar = calendar(files);      // 묶음에 종목이 하나뿐이어도 시장이 열린 날을 안다
 const plans = build(O), HIGH = 0.25, costly = build({ ...O, fee: HIGH });   // 비용을 높였을 때
 
 // C 의 기존 체결 방식. 종목마다 기간 시작 120거래일 앞부터 잘라 engine.js 에 그대로 넣는다
@@ -61,7 +62,7 @@ if (arg.includes('--sensitivity')) {
   const N = 60, list = Object.values(sets)[0], got = {};
   for (let i = 0; i < N; i++) for (const p of build({ ...O, seed: 1000 + i * 7919 }, fx)) if (!p.name.includes('보유')) (got[p.name] ??= []).push(p.run(list).total);
   console.log(`새 매수 우선순위에 대한 민감도: 무작위 ${N}회, 누적% (통계적 오차나 신뢰구간이 아니다)`);
-  console.table(Object.fromEntries(plans.filter(p => got[p.name]).map(p => { const a = got[p.name].sort((x, y) => x - y), q = k => a[Math.round(k * (N - 1))].toFixed(1); return [p.name, { '정한 순서': p.run(list).total.toFixed(1), 최저: q(0), '10%': q(.1), 중앙: q(.5), '90%': q(.9), 최고: q(1) }]; })));
+  console.table(Object.fromEntries(plans.filter(p => got[p.name]).map(p => { const a = got[p.name].sort((x, y) => x - y), q = k => a[Math.round(k * (N - 1))].toFixed(1), mid = ((a[(N - 1) >> 1] + a[N >> 1]) / 2).toFixed(1); return [p.name, { '정한 순서': p.run(list).total.toFixed(1), 최저: q(0), '10%': q(.1), 중앙: mid, '90%': q(.9), 최고: q(1) }]; })));
   process.exit();
 }
 const f = (v, d = 1) => v == null || !isFinite(v) ? '-' : v.toFixed(d), regime = A.regimes(by('SPY'));

@@ -10,9 +10,12 @@ data/ohlcv.json 은 다른 도구가 읽으므로 건드리지 않는다.
   배당 지급일은 야후가 주지 않는다. 나스닥 배당 자료는 수집 서버의 접속을 막아 쓰지 못했다.
   구한 지급일은 PAYDATES.json 의 pay {종목: {배당락일: 지급일}} 에, 출처는 src {종목: 글} 에 적는다.
   이 파일은 손으로 채우고 여기서는 쓰지 않으므로 다시 수집해도 지워지지 않는다.
+- 상장폐지 · 현금 합병은 ENDS.json 의 end {종목: {d: 확정일, px: 1주당 받은 금액}} 와 src 에 같은 방식으로 적는다.
+  종목 파일에 적으면 다시 수집할 때 지워진다.
 - USDKRW.bars : 야후 봉을 날짜만 바꿔 그대로 둔 원본. 계산은 이것을 account.js 의 fxDaily 로 옮겨 쓴다.
 두 기준을 섞지 않도록, 야후에서 못 받은 종목은 다른 출처로 채우지 않고
-실패로 남긴다. 이전에 받은 파일이 있으면 그대로 둔다.
+실패로 남긴다. 이전에 받은 파일이 있으면 그대로 두고 목록에도 stale 로 남긴다.
+상장폐지된 종목은 더 받을 수 없게 되는데, 그때 목록에서 빠지면 살아남은 종목만으로 검증하게 되기 때문이다.
 
 START 를 2015년으로 둔 것은 2016년 첫날부터 200일선을 쓰기 위해서다.
 """
@@ -173,8 +176,18 @@ def gap_by_year(series, ref):
     return {k: round(sum(v) / len(v), 3) for k, v in y.items()}
 
 
+def previous():
+    """지난번 수집의 종목 목록. 없거나 깨졌으면 빈 목록."""
+    try:
+        with open(os.path.join(OUT, "index.json"), encoding="utf-8") as f:
+            return json.load(f).get("tickers") or {}
+    except (OSError, ValueError):
+        return {}
+
+
 def main():
     os.makedirs(OUT, exist_ok=True)
+    before = previous()
     now = dt.datetime.now(dt.timezone.utc)
     index = {"generated": now.isoformat(timespec="seconds"), "start": START,
              "tickers": {}, "fx": None, "failed": {}}
@@ -203,6 +216,8 @@ def main():
             print(f"ok   {doc:8s}{len(rows):5d}  {cols[0][0]} ~ {cols[0][-1]}")
         except Exception as e:
             index["failed"][doc] = f"{type(e).__name__} {str(e)[:120]}"
+            if doc in before and os.path.exists(os.path.join(OUT, f"{doc}.json")):
+                index["tickers"][doc] = {**before[doc], "stale": True}
             print(f"FAIL {doc:8s} {index['failed'][doc]}", file=sys.stderr)
         time.sleep(0.4)
 

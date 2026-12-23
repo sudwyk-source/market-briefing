@@ -16,6 +16,8 @@
     fee: 0.1,          // 매수 · 매도 각각의 비용 %
     dividends: true,   // 배당락일에 미수배당금으로 적고 지급일에 현금으로 받는다(세금 제외)
     fillFx: 'prev',    // 체결 환율. 'prev' 는 전날까지 확정된 값, 'same' 은 그날 값(비교용. 시가 시점에는 아직 모르는 값이다)
+    valueFx: 'same',   // 하루 끝 평가의 환율. 'same' 은 그날 끝 값, 'prev' 는 전날까지 확정된 값. 곡선에만 쓰이고 매매에는 영향이 없다
+    calendar: null,    // 시장이 열린 날 {KRW:[날짜], USD:[날짜]}. 거래 정지를 셀 때 쓴다. 없으면 목록의 다른 종목이 거래한 날로 본다
     payNow: false,     // 배당을 배당락일에 바로 현금으로 받는 옛 방식(비교용)
     min: E.MIN,        // 최소 매수금액. {type:'pct', value:%} 또는 {type:'krw', value:금액}. 고정금액은 start 와 같은 단위다
     halt: 5,           // 같은 시장이 이만큼 열리는 동안 거래가 없으면 거래 정지로 본다
@@ -76,10 +78,13 @@
   // 야후 원/달러 봉(날짜, 종가 칸) → 날짜별 하루 끝 환율. 봉의 종가 칸에는 봉이 시작할 때의 값이 들어 있으므로
   // 봉 날짜의 바로 앞 평일이 끝날 때의 값으로 적는다. 봉이 빠진 날의 앞 평일은 값이 없는 채로 둔다.
   // 다음에 있는 봉으로 채우면 하루 이상 뒤의 환율을 미리 쓰게 된다.
+  // d 의 값은 다음 평일 봉이 시작할 때(런던 0시) 확정된다. 금요일 값은 월요일 런던 0시이고, 월요일 국내 종가 판단과 미국 시가보다 앞선다.
+  // 0 이하이거나 유한한 수가 아닌 값은 봉이 없는 것으로 본다.
+  const okRate = v => Number.isFinite(v) && v > 0;
   function fxDaily(bars) {
     const d = [], c = [];
     bars.d.forEach((x, i) => {
-      const t = Date.parse(x), w = new Date(t).getUTCDay(); if (!(bars.c[i] > 0) || w === 0 || w === 6) return;
+      const t = Date.parse(x), w = new Date(t).getUTCDay(); if (!okRate(bars.c[i]) || w === 0 || w === 6) return;
       d.push(new Date(t - (w === 1 ? 3 : 1) * 864e5).toISOString().slice(0, 10)); c.push(bars.c[i]);
     });
     return { d, c };
@@ -87,7 +92,8 @@
 
   // 날짜 d 에 쓸 원/달러. strict 면 d 전날까지 확정된 값, 아니면 d 의 값까지 쓴다.
   // 그때까지 확정된 환율이 없으면 뒤의 값을 끌어오지 않고 멈춘다.
-  function fxTable(fx) {
+  function fxTable(raw) {
+    const keep = raw.d.map((d, i) => i).filter(i => okRate(raw.c[i])), fx = { d: keep.map(i => raw.d[i]), c: keep.map(i => raw.c[i]) };
     const at = lookup(fx.d, fx.d.map((d, i) => i));
     return (d, strict) => {
       const i = at(d, strict);
@@ -113,7 +119,8 @@
   // 덜 산 금액 rest[{k,amt,why}], 회당 예산 unit(비용 포함), 익절 단계 took 이 있다
   function simulate(list, fx, strat, options) {
     const O = { ...OPTIONS, ...options }, fee = O.fee / 100, rate = fxTable(fx), min = E.checkMin(O.min), EPS = 1e-9;
-    const days = [...new Set(list.flatMap(t => t.end ? [...t.d, t.end.d] : t.d))].sort().filter(d => (!O.from || d >= O.from) && (!O.to || d <= O.to));
+    const cal = {}, first = list.map(t => t.d[0]).filter(Boolean).sort()[0]; for (const t of list) if (O.calendar?.[t.ccy]) cal[t.ccy] ??= new Set(O.calendar[t.ccy].filter(d => d >= first));
+    const days = [...new Set([...list.flatMap(t => t.end ? [...t.d, t.end.d] : t.d), ...Object.values(cal).flatMap(s => [...s])])].sort().filter(d => (!O.from || d >= O.from) && (!O.to || d <= O.to));
     const pos = new Map(), orders = new Map(), last = new Map(), trades = [], fills = [], curve = [], marks = [], due = [], missed = [], idle = new Map(), halts = [];
     let cash = O.start, peak = O.start, hit = 0, fees = 0, divs = 0, divFx = 0, divEst = 0, divN = 0, divEstN = 0, short = 0, full = 0, used = 0;
 
@@ -122,6 +129,8 @@
     const value = (d, strict) => { let s = 0; for (const p of pos.values()) s += p.qty * last.get(p.t) * krw(p.t.ccy, d, strict); return s; };
     const owed = (d, strict) => due.reduce((s, q) => s + q.amt * krw(q.ccy, d, strict), 0);     // 미수배당금
 
+    const late = O.valueFx === 'prev', id = (a, b) => a < b ? -1 : a > b ? 1 : 0;
+
     // list: [{k: 회차, amt: 비용까지 포함한 예산}]. 현금이 모자라면 앞 회차부터 되는 만큼 산다
     function buy(t, o, d, px, r) {
       let p = pos.get(t), left = Math.max(0, cash); const want = o.list.reduce((s, q) => s + q.amt, 0), pay = Math.min(want, left);
@@ -129,7 +138,7 @@
       if (lack) short++;
       if (why) missed.push({ d, id: t.id, why, want, got: none ? 0 : pay, rest: none ? want : want - pay });
       if (none) { for (const q of p?.rest || []) if (o.list.some(x => x.k === q.k)) q.why = why; return; }
-      if (!p) pos.set(t, p = { t, in: d, i: t.at.get(d), qty: 0, avg: 0, basis: 0, cost: 0, spent: 0, real: 0, div: 0, fills: 0, units: 0, rest: [], px: [], took: 0, first: px, unit: o.unit, ...o.sig });
+      if (!p) pos.set(t, p = { t, in: d, seen: d, i: t.at.get(d), qty: 0, avg: 0, basis: 0, cost: 0, spent: 0, real: 0, div: 0, fills: 0, units: 0, rest: [], px: [], took: 0, first: px, unit: o.unit, ...o.sig });
       left = pay;
       for (const { k, amt } of o.list) {
         const got = Math.min(amt, left); left -= got; p.rest = p.rest.filter(q => q.k !== k);
@@ -157,13 +166,23 @@
     for (const d of days) {
       for (const ccy of ['KRW', 'USD']) {
         const open = list.filter(t => t.ccy === ccy && t.at.has(d)), r = () => krw(ccy, d, O.fillFx !== 'same');
+        // 배당락일 시가 전에 들고 있던 수량만큼 미수배당금으로 적는다. 그날 팔아도 받는다.
+        // 거래가 멈춘 종목도 권리는 그대로라 배당락일에 적는다. p.seen 은 배당을 확인한 마지막 날이다(산 날의 배당은 받지 못한다)
+        if (O.dividends) for (const p of pos.values()) {
+          const t = p.t; if (t.ccy !== ccy) continue;
+          for (const ex in t.div) if (ex > p.seen && ex <= d) {
+            const amt = p.qty * t.div[ex], a = amt * r(), when = O.payNow ? { pay: ex, est: false } : payDay(t, ex);
+            p.div += a; divs += a; divN++; if (when.est) { divEst += a; divEstN++; } due.push({ id: t.id, ccy, amt, krw: a, ex, ...when });
+          }
+          p.seen = d;
+        }
         // 상장폐지 · 현금 합병이 확정된 종목은 그날 받은 금액으로 정리한다. 비용은 없다
         for (const t of list) if (t.ccy === ccy && t.end && t.end.d <= d && (pos.has(t) || orders.has(t))) {
           const o = orders.get(t); orders.delete(t);
           if (o?.list) { const want = o.list.reduce((s, q) => s + q.amt, 0); missed.push({ d, id: t.id, why: '상장폐지', want, got: 0, rest: want }); }
           if (pos.has(t)) { last.set(t, t.end.px); sell(t, { sell: 1, why: '상장폐지' }, d, t.end.px, r(), 0); }
         }
-        if (!open.length) continue;
+        if (!open.length && !cal[ccy]?.has(d)) continue;
         // 거래 정지: 시장이 열렸는데 거래가 없는 날을 센다. 길어지면 기다리던 매수는 취소하고, 매도는 거래가 재개될 때까지 남긴다.
         // 들고 있던 종목은 마지막 종가로 평가하고 자리도 그대로 차지한다. 그 시점에는 상장폐지될지 알 수 없기 때문이다
         for (const t of open) idle.set(t, 0);
@@ -172,15 +191,6 @@
           if (n === O.halt && pos.has(t)) halts.push({ id: t.id, d });
           if (n >= O.halt && o?.list) { const want = o.list.reduce((s, q) => s + q.amt, 0); orders.delete(t); missed.push({ d, id: t.id, why: '거래 정지', want, got: 0, rest: want }); }
         }
-        // 배당락일 시가 전에 들고 있던 수량만큼 미수배당금으로 적는다. 그날 팔아도 받는다
-        for (const t of open) {
-          const p = pos.get(t); if (!p || !O.dividends) continue;
-          const before = t.d[t.at.get(d) - 1];
-          for (const ex in t.div) if (ex > before && ex <= d) {
-            const amt = p.qty * t.div[ex], a = amt * r(), when = O.payNow ? { pay: ex, est: false } : payDay(t, ex);
-            p.div += a; divs += a; divN++; if (when.est) { divEst += a; divEstN++; } due.push({ id: t.id, ccy, amt, krw: a, ex, ...when });
-          }
-        }
         // 지급일이 된 배당금을 현금으로 바꾼다. 달러 배당은 같은 날짜의 국내장에서는 아직 받지 못했다.
         // 배당락일과 지급일이 같으면 위에서 적은 배당금이 여기서 바로 현금이 된다
         for (let i = due.length - 1; i >= 0; i--) {
@@ -188,10 +198,11 @@
           const a = q.amt * krw(q.ccy, d, true); cash += a; divFx += a - q.krw; due.splice(i, 1);
         }
         // 매도를 먼저 체결하고, 그 현금과 빈자리로 같은 시장의 매수를 처리한다.
-        // 추가 매수와 덜 산 금액이 새 매수보다 먼저이고, 새 매수는 score 가 작은 순이다
+        // 추가 매수와 덜 산 금액이 새 매수보다 먼저이고, 새 매수는 score 가 작은 순이다.
+        // score 가 같으면 종목 코드 순이다. 목록에 넣은 순서가 결과를 바꾸지 않게 하기 위해서다
         const ready = open.filter(t => orders.has(t)).map(t => [t, orders.get(t)]), px = t => t.o[t.at.get(d)];
         for (const [t, o] of ready) if (o.sell) { orders.delete(t); sell(t, o, d, px(t), r()); }
-        for (const [t, o] of ready.filter(q => q[1].list).sort((a, b) => !!a[1].sig - !!b[1].sig || (a[1].sig ? a[1].sig.score - b[1].sig.score : 0))) {
+        for (const [t, o] of ready.filter(q => q[1].list).sort((a, b) => !!a[1].sig - !!b[1].sig || (a[1].sig ? a[1].sig.score - b[1].sig.score : 0) || id(a[0].id, b[0].id))) {
           orders.delete(t);
           if (o.sig && pos.size >= O.maxPos) { full++; missed.push({ d, id: t.id, why: '종목 한도', want: o.unit, got: 0, rest: o.unit }); continue; }
           buy(t, o, d, px(t), r());
@@ -209,30 +220,32 @@
           if (more.length) orders.set(t, { list: more, unit: p.unit });
         }
       }
-      const held = value(d), eq = cash + held + owed(d);
-      curve.push([d, eq]); used += held / eq;
+      const held = value(d, late), eq = cash + held + owed(d, late);
+      curve.push([d, eq]); used += eq > 0 ? held / eq : 0;
       if (eq >= peak) { peak = eq; hit = 0; }
       while (hit < O.marks.length && eq <= peak * (1 - O.marks[hit] / 100)) marks.push([d, -O.marks[hit++]]);
     }
     const end = curve.length ? curve.at(-1)[0] : null, pct = v => v / O.start * 100;
-    const open = [...pos.values()].map(p => { const unreal = p.qty * last.get(p.t) * krw(p.t.ccy, end) - p.cost; return { id: p.t.id, in: p.in, fills: p.fills, cost: p.cost, rest: p.rest.reduce((s, q) => s + q.amt, 0), restWhy: [...new Set(p.rest.map(q => q.wait ? '매수 조건 대기' : q.why))].join(', ') || null, halted: (idle.get(p.t) || 0) >= O.halt, value: p.qty * last.get(p.t) * krw(p.t.ccy, end), real: p.real, div: p.div, unreal, pnl: p.real + p.div + unreal }; });
-    if (due.length) divFx += due.reduce((s, q) => s + q.amt * krw(q.ccy, end) - q.krw, 0);
+    const open = [...pos.values()].map(p => { const unreal = p.qty * last.get(p.t) * krw(p.t.ccy, end, late) - p.cost; return { id: p.t.id, in: p.in, fills: p.fills, cost: p.cost, rest: p.rest.reduce((s, q) => s + q.amt, 0), restWhy: [...new Set(p.rest.map(q => q.wait ? '매수 조건 대기' : q.why))].join(', ') || null, halted: (idle.get(p.t) || 0) >= O.halt, value: p.qty * last.get(p.t) * krw(p.t.ccy, end, late), real: p.real, div: p.div, unreal, pnl: p.real + p.div + unreal }; });
+    if (due.length) divFx += due.reduce((s, q) => s + q.amt * krw(q.ccy, end, late) - q.krw, 0);
     // start + 모든 매매와 보유 종목의 pnl + divFx = 마지막 계좌 금액
     return { start: O.start, ...score(curve, O.start), trades, fills, open, curve, marks, cash, due, fees: pct(fees), divs: pct(divs), divFx, divEst: divs ? divEst / divs * 100 : 0, divN, divEstN,
       // missed 못 샀거나 덜 산 주문 {d, id, why, want 예정금액, got 산 금액, rest 잔여}. halts 보유 중 거래가 멈춘 기록
       // stuck 끝까지 거래가 멈춘 보유분의 비중 %. 이 돈을 모두 잃는다고 보면 마지막 계좌 금액이 이만큼 줄어든다
-      missed, halts, stuck: curve.length ? open.filter(q => q.halted).reduce((s, q) => s + q.value, 0) / curve.at(-1)[1] * 100 : 0,
+      missed, halts, stuck: curve.length && curve.at(-1)[1] > 0 ? open.filter(q => q.halted).reduce((s, q) => s + q.value, 0) / curve.at(-1)[1] * 100 : 0,
       short, full, used: curve.length ? used / curve.length * 100 : null,
       n: trades.length, win: trades.length ? trades.filter(q => q.pnl > flat(q)).length / trades.length * 100 : 0, avgRet: trades.length ? trades.reduce((s, q) => s + q.ret, 0) / trades.length : 0 };
   }
   const flat = q => 1e-9 * (q.cost || 1);          // 손익이 이보다 작으면 본전
 
   // 같은 금액씩 기간의 첫 거래일 시가에 사서 계속 보유. 그날 이미 상장해 있던 종목만 사고, 나머지는 skipped 에 적는다.
+  // 대상은 첫 거래일까지 알 수 있는 것(상장일, 그 전의 상장폐지)으로만 고른다. 그 뒤에 거래가 있었는지는 보지 않는다.
+  // 첫날 이미 멈춰 있던 종목도 몫을 받고, 5거래일 안에 재개되지 않으면 그 몫은 현금으로 남는다.
   // 산 뒤에 거래가 멈춘 종목은 simulate 의 거래 정지 · 상장폐지 처리를 따른다.
   // 시작일이 없으면 목록에서 가장 이른 거래일부터 본다. 받은 배당금은 다시 투자하지 않는다.
   function hold(list, fx, options) {
     const O = { ...OPTIONS, ...options }, firsts = list.map(t => t.d.find(d => (!O.from || d >= O.from) && (!O.to || d <= O.to))).filter(Boolean).sort();
-    const L = list.filter(t => t.d[0] <= firsts[0] && t.d.at(-1) >= firsts[0]), idle = { entry: () => null, manage: () => null, still: () => false };
+    const L = list.filter(t => t.d[0] <= firsts[0] && !(t.end && t.end.d <= firsts[0])), idle = { entry: () => null, manage: () => null, still: () => false };
     const r = simulate(L, fx, idle, { ...O, maxPos: L.length, initial: L.map(t => ({ t, weight: 100 / L.length, sig: { score: 0, split: 1 } })) });
     return { ...r, skipped: list.filter(t => !r.fills.some(q => q.id === t.id)).map(t => t.id) };
   }
@@ -255,7 +268,7 @@
     let prev = r.start, pk = r.start, since = r.curve[0]?.[0], low = false, under = { days: 0, from: null, to: null, ended: true }, now = null;
     const span = (to, ended) => { const days = Math.round((Date.parse(to) - Date.parse(since)) / 864e5), q = { days, from: since, to, ended }; if (days > under.days) under = q; return q; };
     for (const [d, v] of r.curve) {
-      const g = v / prev, y = d.slice(0, 4), s = regime(d, true);
+      const g = prev > 0 ? v / prev : 1, y = d.slice(0, 4), s = regime(d, true);      // 전액을 잃은 뒤에는 수익률을 잴 수 없어 변화 없음으로 둔다
       year[y] = (year[y] ?? 1) * g; if (s) { state[s] ??= { days: 0, g: 1 }; state[s].days++; state[s].g *= g; }
       if (v >= pk * (1 - 1e-12)) { if (low) span(d, true); pk = Math.max(pk, v); since = d; low = false; } else low = true;
       prev = v;

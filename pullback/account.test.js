@@ -1,5 +1,5 @@
 // node pullback/account.test.js
-const assert = require('assert'), { read, bars, fx: rates, ids, Engine: E, Account: A } = require('./load.js');
+const assert = require('assert'), { read, merge, bars, fx: rates, ids, calendar, Engine: E, Account: A } = require('./load.js');
 const near = (a, b, e = 1e-9) => assert(Math.abs(a - b) <= e * Math.max(1, Math.abs(b)), `${a} != ${b}`);
 const day = i => new Date(Date.UTC(2020, 0, 1) + i * 864e5).toISOString().slice(0, 10);
 const mk = (id, ccy, o, c, more = {}) => A.prep({ id, name: id, ccy, sector: '', d: c.map((_, i) => day(i)), o, h: c.map((x, i) => Math.max(x, o[i])), l: c.map((x, i) => Math.min(x, o[i])), c, v: c.map(() => 100), ...more });
@@ -187,9 +187,15 @@ test('배당락일과 지급일이 같으면 그날 시가부터 현금으로 �
     assert.deepStrictEqual(r.fills.map(q => [q.d, q.id, Math.round(q.amt)]), [[day(1), 'a', 100], [day(2), 'b', 50]]); assert(r.due.length === 0 && r.divEst === 0); near(total(r), r.curve.at(-1)[1]);
   }
 });
-test('배당락일에 거래가 없었고 재개일에 이미 지급일이 지났으면 재개일에 현금이 된다', () => {
-  const f = flatDays(6), a = mk('a', 'KRW', f, f, { v: [1, 1, 0, 0, 1, 1], div: { [day(2)]: 5 }, pay: { [day(2)]: day(3) } }), r = A.simulate([a, mk('k', 'KRW', f, f)], fx, script({ a: { 0: { in: {} } } }), { weight: 100, fee: 0 });
-  near(at(r, 3), 100); near(at(r, 4), 150); near(r.cash, 50); assert(r.due.length === 0);
+test('거래가 멈춘 동안에도 배당락일에 미수배당금을 적고 지급일에 현금으로 받는다', () => {
+  const f = flatDays(8), a = mk('a', 'KRW', f, f, { v: [1, 1, 0, 0, 0, 0, 1, 1], div: { [day(3)]: 5 }, pay: { [day(3)]: day(4) } }), go = to => A.simulate([a, mk('k', 'KRW', f, f)], fx, script({ a: { 0: { in: {} } } }), { weight: 100, fee: 0, to });
+  const r = go(day(7)); assert.deepStrictEqual([2, 3, 4, 7].map(i => Math.round(at(r, i))), [100, 150, 150, 150]); near(r.cash, 50); assert(r.due.length === 0 && r.divN === 1);
+  assert.deepStrictEqual([go(day(3)).cash, go(day(3)).due.length, go(day(4)).cash], [0, 1, 50]);      // 3일에는 미수, 4일에 현금
+});
+test('거래 정지 뒤 상장폐지돼도 그 전에 확정된 배당은 받는다. 폐지일 뒤의 배당은 없다', () => {
+  const f = flatDays(9), a = mk('a', 'KRW', f.slice(0, 2), f.slice(0, 2), { div: { [day(3)]: 1, [day(6)]: 9 }, pay: { [day(3)]: day(7) }, end: { d: day(5), px: 0 } });
+  const r = A.simulate([a, mk('k', 'KRW', f, f)], fx, script({ a: { 0: { in: {} } } }), { weight: 100, fee: 0 });
+  assert.deepStrictEqual([4, 5, 6, 7].map(i => Math.round(at(r, i))), [110, 10, 10, 10]); near(r.cash, 10); near(r.trades[0].div, 10); near(r.trades[0].pnl, -90); near(total(r), 10);
 });
 test('추정 비율은 실제 지급일을 아는 배당과 섞였을 때도 금액과 건수로 나온다. 지급일이 배당락일보다 이르면 추정으로 본다', () => {
   const f = flatDays(6), r = A.simulate([mk('a', 'KRW', f, f, { div: { [day(2)]: 3, [day(3)]: 1 }, pay: { [day(2)]: day(4), [day(3)]: day(1) } })], fx, script({ a: { 0: { in: {} } } }), { fee: 0 });
@@ -316,5 +322,96 @@ test('뒤를 잘라도 그 전 결과가 같다(미래 참조 없음). 손익 �
   near(full.curve.at(-1)[1], total(full), 1e-9); const q = A.report(full, () => null); near(q.real + q.div + q.unreal + q.divFx, full.total, 1e-9);
   let n = 0, most = 0; const held = {}; for (const f of full.fills) { held[f.id] ??= 0; if (f.side === 'buy' && !held[f.id]) { held[f.id] = 1; n++; } else if (f.side === 'sell' && full.trades.some(q => q.id === f.id && q.out === f.d)) { held[f.id] = 0; n--; } most = Math.max(most, n); }
   assert(most <= 10, `최대 ${most}종목`);
+});
+// 실제 자료를 end 까지만 남겨 전략 C 를 돌린다
+const real = (end, o = {}, order = l => l) => {
+  const cut = f => { const n = f.d.filter(x => x <= end).length, g = { ...f }; for (const k of ['d', 'o', 'h', 'l', 'c', 'v']) g[k] = f[k].slice(0, n); return g; };
+  const files = ids.map(read).map(cut).filter(f => f.d.length), l = files.map(A.prep), b = bars(), n = b.d.filter(x => x <= (o.valueFx === 'prev' || end < '2022' ? end : '2023-01-02')).length;
+  return A.simulate(order(l.filter(t => t.sector !== '레버리지' && t.id !== 'SPY')), rates({ d: b.d.slice(0, n), c: b.c.slice(0, n) }), A.strategyC(E.DEFAULTS, l.find(t => t.id === 'SPYM')), { from: '2016-01-01', to: '2022-12-31', calendar: calendar(files), ...o });
+};
+let whole = null; const cutSame = end => { whole ??= real('2022-12-31'); const p = real(end); assert(p.fills.length > 50); assert.deepStrictEqual(p.fills, whole.fills.filter(f => f.d <= end)); };
+// ── GPT 5차 검토의 추가 시험 14개 ──  12번(수집 뒤 지급일 보존)은 history_test.py 에 있다
+const wk = i => new Date(Date.UTC(2021, 0, 4) + i * 864e5).toISOString().slice(0, 10);       // 0 = 월요일
+const on = (id, ccy, ds, px, more = {}) => mk(id, ccy, px, px, { d: ds.map(wk), v: ds.map(() => 100), ...more });
+const buyAt = (days, w = {}) => ({ entry: (t, i) => days.includes(t.d[i]) && (!w.only || w.only.includes(t.id)) ? { score: 0, split: 1 } : null, manage: () => null, still: () => true });
+test('추가 1. 화요일 환율 봉이 빠져도 화요일 시가에 수요일 봉의 값을 쓰지 않는다', () => {
+  const b = { d: [wk(-3), wk(0), wk(2), wk(3)], c: [1200, 1300, 1400, 1500] }, q = A.fxDaily(b), r = A.fxTable(q);
+  assert.strictEqual(r(wk(1), true), 1300); assert.strictEqual(r(wk(2), true), 1400);          // 화요일 시가에는 월요일 봉까지, 수요일 시가에는 수요일 봉(화요일 끝 값)까지
+  const go = z => A.simulate([on('u', 'USD', [0, 1, 2], [10, 10, 10])], A.fxDaily({ d: b.d, c: [1200, 1300, z, 1500] }), buyAt([wk(0)]), { fee: 0 }).cash; assert.strictEqual(go(1400), go(9999));
+});
+test('추가 2. 2017-07-11 부터의 주가와 환율을 지워도 그 전 체결이 같다', () => { cutSame('2017-07-10'); });
+test('추가 3. 금요일 시가에는 월요일 봉의 환율을 쓰지 않는다. 월요일 시가부터 쓴다', () => {
+  const go = (z, when) => { const s = on('u', 'USD', [3, 4, 7], [10, 10, 10]), g = A.fxDaily({ d: [wk(3), wk(4), wk(7), wk(8)], c: [1290, 1300, z, 1360] }), r = A.simulate([s], g, buyAt([when]), { fee: 0, weight: 10, from: wk(3) }); return A.fxTable(g)(r.fills[0].d, true); };
+  assert.strictEqual(go(1350, wk(3)), 1300); assert.strictEqual(go(9999, wk(3)), 1300); assert.strictEqual(go(1350, wk(4)), 1350);
+});
+const ten = (o, more, s) => { const f = flatDays(8); return A.simulate([mk('a', 'KRW', f, f, { div: { [day(2)]: 1 }, ...more })], fx, s || script({ a: { 0: { in: {} } } }), { weight: 100, fee: 0, ...o }); };     // 10원에 10주
+test('추가 4. 10주, 주당 1, 배당락일 = 지급일이면 그날 현금 +10, 미수 0', () => { const r = ten({ to: day(2) }, { pay: { [day(2)]: day(2) } }); near(r.cash, 10); assert.strictEqual(r.due.length, 0); });
+test('추가 5. payNow 면 실제 지급일이 30일 뒤여도 배당락일에 현금 +10', () => {
+  const m = { pay: { [day(2)]: day(32) } }, r = ten({ to: day(2), payNow: true }, m); near(r.cash, 10); assert.strictEqual(r.due.length, 0); const q = ten({ to: day(2) }, m); near(q.cash, 0); near(q.due[0].amt, 10);
+});
+test('추가 6. 예정 100만원, 현금 5000원: 기본 1%면 사지 않고, 최소 0이면 5000원어치 산다', () => {
+  const f = flatDays(4), go = min => A.simulate(['a', 'b'].map(k => mk(k, 'KRW', f, f)), fx, { entry: (t, i) => i ? null : { score: t.id === 'a' ? -1 : 0, split: 1 }, manage: () => null }, { start: 1005000, weight: 1e8 / 1005000, fee: 0, ...(min && { min }) });
+  const r = go(); assert.strictEqual(r.fills.length, 1); near(r.missed[0].want, 1e6); assert.strictEqual(r.missed[0].why, '최소 매수금액 미만'); near(r.cash, 5000); near(go({ type: 'pct', value: 0 }).fills[1].amt, 5000);
+});
+test('추가 7. 잔여 20만원과 새 회차 100만원에 현금 50만원이면 잔여부터 채우고 새 회차는 30만원, 잔여 70만원이다', () => {
+  // a 가 먼저 사고 남은 80만원으로 b 의 1회차(100만원)를 산다. a 를 절반쯤 팔아 50만원이 생긴 날 b 의 2회차가 나온다
+  const f = flatDays(6), seen = [], s = { entry: (t, i) => i ? null : { score: t.id === 'a' ? -1 : 0, split: t.id === 'a' ? 1 : 2 }, manage: (p, t, i) => { if (t.id === 'b') seen.push([p.fills, Math.round(p.units * 100) / 100, p.rest.map(q => [q.k, Math.round(q.amt)])]); return t.id === 'a' && i === 2 ? { sell: .25, why: 'x' } : t.id === 'b' && i === 2 ? { buy: 1 } : null; }, still: () => true };
+  const r = A.simulate(['a', 'b'].map(k => mk(k, 'KRW', f, f)), fx, s, { start: 2800000, weight: 2e8 / 2800000, fee: 0, to: day(3) }); near(r.fills.at(-1).amt, 500000);
+  assert.deepStrictEqual(seen, [[1, .8, [[0, 200000]]], [1, .8, [[0, 200000]]], [2, 1.3, [[1, 700000]]]]);
+});
+test('추가 8. 보유 비교에서 멈춘 종목이 기간이 끝난 뒤 재개되는지는 다른 종목의 투자금을 바꾸지 않는다', () => {
+  const f = flatDays(14), go = v => A.hold([mk('a', 'KRW', f, f), mk('b', 'KRW', f, f, { v })], fx, { fee: 0, from: day(3), to: day(10) }), x = go(f.map((_, i) => i < 2 ? 1 : 0)), y = go(f.map((_, i) => i < 2 || i > 11 ? 1 : 0));
+  assert.deepStrictEqual(x.fills, y.fills); assert.deepStrictEqual(x.curve, y.curve); near(x.fills[0].amt, 50); assert.deepStrictEqual([x.skipped, y.skipped], [['b'], ['b']]);
+  const gone = A.hold([mk('a', 'KRW', f, f), mk('b', 'KRW', f.slice(0, 2), f.slice(0, 2), { end: { d: day(2), px: 1 } })], fx, { fee: 0, from: day(3) }); near(gone.fills[0].amt, 100);    // 시작 전에 이미 없어진 종목은 대상이 아니다
+});
+test('추가 9. 10종목 보유 중 3종목을 팔고 새 신호가 5개면 3개만 사고 10종목을 넘지 않는다', () => {
+  const f = flatDays(6), L = [...Array(15)].map((_, k) => mk('t' + String(k).padStart(2, '0'), 'KRW', f, f)), n = t => +t.id.slice(1);
+  const r = A.simulate(L, fx, { entry: (t, i) => n(t) < 10 ? (i ? null : { score: 0, split: 1 }) : i === 2 ? { score: 0, split: 1 } : null, manage: (p, t, i) => n(t) < 3 && i === 2 ? { sell: 1, why: 'x' } : null }, { weight: 10, fee: 0 });
+  assert.deepStrictEqual(r.fills.filter(q => q.d === day(3)).map(q => [q.id, q.side]), [['t00', 'sell'], ['t01', 'sell'], ['t02', 'sell'], ['t10', 'buy'], ['t11', 'buy'], ['t12', 'buy']]); assert.strictEqual(r.open.length, 10); assert.deepStrictEqual(r.missed.map(q => q.id), ['t13', 't14']);
+});
+test('추가 10. 배당락 뒤 전부 팔고 20주를 다시 사도 처음 10주의 배당 10만 받는다', () => {
+  const f = [10, 10, 10, 10, 5, 5, 5, 5], a = mk('a', 'KRW', f, f, { div: { [day(2)]: 1 }, pay: { [day(2)]: day(6) } });
+  const r = A.simulate([a], fx, script({ a: { 0: { in: {} }, 2: { do: { sell: 1, why: 'x' } }, 3: { in: {} } } }), { weight: 100, fee: 0, to: day(7) });       // 3일에 팔고 4일에 5원에 다시 산다
+  assert.deepStrictEqual(r.fills.map(q => [q.d, q.side, Math.round(q.amt / q.px)]), [[day(1), 'buy', 10], [day(3), 'sell', 10], [day(4), 'buy', 20]]); near(r.divs, 10); assert.strictEqual(r.divN, 1); near(r.trades[0].div, 10); near(r.open[0].div, 0); near(r.cash, 10 - (r.open[0].cost - 100));
+});
+test('추가 11. 휴장일이 다르면 열린 시장만 체결하고, 아직 팔지 못한 돈은 쓰지 않는다', () => {
+  // 화요일(1)은 국내만, 수요일(2)은 미국만 연다. 월요일에 미국 매도와 국내 매수 신호가 함께 나온다
+  const u = on('u', 'USD', [-4, -3, 0, 2, 3], flatDays(5)), k = on('k', 'KRW', [-4, -3, 0, 1, 3], flatDays(5)), g = { d: [-7, -6, -5, -4, -3, 0, 1, 2, 3].map(wk), c: Array(9).fill(1000) };
+  const r = A.simulate([u, k], g, { entry: (t, i) => t.id === 'u' ? (i ? null : { score: 0, split: 1 }) : t.d[i] >= wk(0) ? { score: 0, split: 1 } : null, manage: (p, t, i) => t.id === 'u' && t.d[i] === wk(0) ? { sell: 1, why: 'x' } : null }, { weight: 100, fee: 0 });
+  assert.deepStrictEqual(r.fills.map(q => [q.d, q.id, q.side]), [[wk(-3), 'u', 'buy'], [wk(2), 'u', 'sell'], [wk(3), 'k', 'buy']]); assert.deepStrictEqual(r.missed.map(q => [q.d, q.why]), [[wk(1), '현금 부족']]);
+});
+test('추가 13. 0, 음수, null, NaN, Infinity 환율로는 체결도 평가도 하지 않는다', () => {
+  for (const bad of [0, -1300, null, undefined, NaN, Infinity, '1300']) {
+    assert.deepStrictEqual(A.fxDaily({ d: [wk(0), wk(1), wk(2)], c: [1300, bad, 1310] }), { d: [wk(-3), wk(1)], c: [1300, 1310] });
+    const r = A.fxTable({ d: [day(0), day(1), day(2)], c: [1000, bad, 1200] }); assert.deepStrictEqual([r(day(1)), r(day(2), true), r(day(2))], [1000, 1000, 1200]);
+    assert.throws(() => A.fxTable({ d: [day(0)], c: [bad] })(day(1), true), /확정된 환율이 없습니다/); const f = flatDays(3), q = A.simulate([mk('u', 'USD', f, f)], { d: [day(-1), day(0), day(1), day(2)], c: [1000, bad, bad, bad] }, script({ u: { 0: { in: {} } } }), {}); assert(q.fills.length === 1 && Number.isFinite(q.total));
+  }
+});
+test('추가 14. 점수가 같으면 입력 순서와 상관없이 종목 코드 순으로 산다. 추가 매수도 같다', () => {
+  const f = flatDays(5), go = (ids, o, s) => A.simulate(ids.map(k => mk(k, 'KRW', f, f)), fx, s, { fee: 0, ...o }).fills.map(q => [q.d, q.id, Math.round(q.amt)]), one = { entry: () => ({ score: 0, split: 1 }), manage: () => null };
+  assert.deepStrictEqual(go(['a', 'b'], { maxPos: 1 }, one), [[day(1), 'a', 10]]); assert.deepStrictEqual(go(['b', 'a'], { maxPos: 1 }, one), [[day(1), 'a', 10]]);
+  const add = { entry: (t, i) => i ? null : { score: 0, split: 2 }, manage: (p, t, i) => i === 1 ? { buy: 1 } : null, still: () => false }; assert.deepStrictEqual(go(['a', 'b'], { weight: 60 }, add), go(['b', 'a'], { weight: 60 }, add));
+});
+
+// ── GPT 5차 지적의 회귀 시험 ──
+test('전액을 잃어도 결과와 보고에 NaN 이나 Infinity 가 없다', () => {
+  const f = flatDays(8), r = A.simulate([mk('a', 'KRW', f.slice(0, 3), f.slice(0, 3), { end: { d: day(3), px: 0 } }), mk('k', 'KRW', f, f)], fx, script({ a: { 0: { in: {} } }, k: { 4: { in: {} } } }), { weight: 100, fee: 0 }), q = A.report(r, () => '상승');
+  const walk = (v, k) => { if (typeof v === 'number') assert(Number.isFinite(v), k); else if (v && typeof v === 'object') for (const x in v) walk(v[x], k + '.' + x); }; walk({ ...r, open: r.open }, 'r'); walk(q, 'q');
+  near(r.total, -100); near(r.mdd, -100); near(r.cagr, -100); near(q.year[2020], -100); near(q.state['상승'].ret, -100); assert(r.used > 0 && r.stuck === 0 && r.n === 1);
+});
+test('시장 달력을 주면 종목이 하나뿐이어도 거래 정지를 센다. 휴장일은 세지 않는다', () => {
+  const n = 14, f = flatDays(n), a = mk('a', 'KRW', f, f, stop(n, 2, 12)), s = script({ a: { 0: { in: {} } } }), all = f.map((_, i) => day(i));
+  assert.strictEqual(A.simulate([a], fx, s).halts.length, 0); const r = A.simulate([a], fx, s, { calendar: { KRW: all } }); assert.deepStrictEqual(r.halts, [{ id: 'a', d: day(6) }]); assert.strictEqual(r.curve.length, n);
+  assert.deepStrictEqual(A.simulate([a], fx, s, { calendar: { KRW: all.filter(d => d !== day(4)) } }).halts, [{ id: 'a', d: day(7) }]);
+});
+test('하루 끝 평가의 환율 방식은 곡선만 바꾸고 체결은 바꾸지 않는다. prev 면 마지막 날까지 뒤의 자료와 무관하다', () => {
+  const x = real('2019-12-31', { valueFx: 'same' }), y = real('2019-12-31', { valueFx: 'prev' }); assert.deepStrictEqual(x.fills, y.fills); assert.notDeepStrictEqual(x.curve, y.curve);
+  const z = real('2017-07-07', { valueFx: 'prev' }); assert.deepStrictEqual(z.curve, y.curve.slice(0, z.curve.length));
+});
+test('종목을 넣는 순서를 뒤집어도 결과가 같다', () => { const x = real('2022-12-31'), y = real('2022-12-31', {}, l => l.reverse()); assert.deepStrictEqual(x.trades.map(q => [q.id, q.in, q.out]).sort(), y.trades.map(q => [q.id, q.in, q.out]).sort()); near(x.total, y.total, 1e-9); });
+test('자료 읽기: 상장폐지 정보와 시장 달력. 달력에는 거래량이 0인 날도 들어간다', () => {
+  const P = require('../data/history/ENDS.json'); for (const id in P.end) { assert(P.src[id] && ids.includes(id) && P.end[id].px >= 0 && /^\d{4}-\d\d-\d\d$/.test(P.end[id].d), id); assert.deepStrictEqual(read(id).end, P.end[id]); }
+  assert.deepStrictEqual(merge({ id: 'a', pay: { x: 1 } }, { y: 2 }, { d: 'z', px: 0 }), { id: 'a', pay: { x: 1, y: 2 }, end: { d: 'z', px: 0 } }); assert.deepStrictEqual(merge({ id: 'a' }), { id: 'a' });
+  const c = calendar(ids.map(read)); assert(c.KRW.includes('2018-04-30') && !c.KRW.includes('2018-05-01') && c.USD.includes('2018-05-01')); assert.deepStrictEqual(c.USD, [...c.USD].sort());
 });
 console.log(`시험 ${count}개 모두 통과`);
