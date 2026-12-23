@@ -26,9 +26,11 @@
 
   // data/history 의 종목 파일 → 계산용 종목.
   // 합병 전 스팩 가격(since 이전)과 거래가 없던 날(거래량 0)은 뺀다.
+  // days 는 원본 봉이 있는 모든 날(거래량 0 포함)이다. 시장이 열렸고 상장해 있었다는 것을 알 수 있다.
+  // miss 는 거래소가 열렸는데 시세 자료가 빠진 날이다. 거래 정지로 세지 않는다.
   // end {d, px} 는 상장폐지 · 현금 합병이 확정된 날과 1주당 받은 금액이다. 휴지가 됐으면 px 를 0으로 둔다.
   function prep(f) {
-    const t = { id: f.id, name: f.name, ccy: f.ccy, sector: f.sector, div: f.div || {}, pay: f.pay || {}, end: f.end || null };
+    const t = { id: f.id, name: f.name, ccy: f.ccy, sector: f.sector, div: f.div || {}, pay: f.pay || {}, end: f.end || null, miss: new Set(f.miss || []), days: f.d.filter(d => d >= (f.since || '')) };
     const keep = f.d.map((d, i) => i).filter(i => f.v[i] > 0 && f.d[i] >= (f.since || ''));
     for (const k of ['d', 'o', 'h', 'l', 'c', 'v']) t[k] = keep.map(i => f[k][i]);
     t.x = E.indicators(t);
@@ -44,6 +46,9 @@
       return a ? values[a - 1] : null;
     };
   }
+
+  // 날짜 d 까지의 마지막 봉 번호. 보유 기간은 그 종목이 실제로 거래된 날만 센다. 봉이 없는 날 정리돼도 그 뒤에 남은 시세는 세지 않는다
+  const bars = (t, d) => lookup(t.d, t.d.map((x, i) => i))(d) ?? -1;
 
   // 전략 C (RULES.md). 시장 조건은 판단 시점에 나와 있는 마지막 종가로 본다.
   // 국내 종가 시점에는 같은 날짜의 미국 종가가 아직 없으므로 그 전날 것을 쓴다.
@@ -157,7 +162,7 @@
       fills.push({ d, id: t.id, side: 'sell', px, amt, pnl: amt * (1 - fee) - gone, why: o.why });
       if (all) {
         const pnl = p.real + p.div;
-        trades.push({ id: t.id, in: p.in, out: d, fills: p.fills, cost: p.spent, real: p.real, div: p.div, pnl, ret: pnl / p.spent * 100, why: o.why, hold: (t.at.get(d) ?? t.d.length - 1) - p.i });
+        trades.push({ id: t.id, in: p.in, out: d, fills: p.fills, cost: p.spent, real: p.real, div: p.div, pnl, ret: pnl / p.spent * 100, why: o.why, hold: bars(t, d) - p.i });
         pos.delete(t);
       }
     }
@@ -165,7 +170,8 @@
     for (const { t, sig, weight } of O.initial || []) { const unit = O.start * weight / 100; orders.set(t, { list: [{ k: 0, amt: unit }], unit, sig }); }
     for (const d of days) {
       for (const ccy of ['KRW', 'USD']) {
-        const open = list.filter(t => t.ccy === ccy && t.at.has(d)), r = () => krw(ccy, d, O.fillFx !== 'same');
+        // 상장폐지가 확정된 날부터는 시세가 남아 있어도 거래하지 않는다
+        const open = list.filter(t => t.ccy === ccy && t.at.has(d) && !(t.end && t.end.d <= d)), r = () => krw(ccy, d, O.fillFx !== 'same');
         // 배당락일 시가 전에 들고 있던 수량만큼 미수배당금으로 적는다. 그날 팔아도 받는다.
         // 거래가 멈춘 종목도 권리는 그대로라 배당락일에 적는다. p.seen 은 배당을 확인한 마지막 날이다(산 날의 배당은 받지 못한다)
         if (O.dividends) for (const p of pos.values()) {
@@ -186,7 +192,7 @@
         // 거래 정지: 시장이 열렸는데 거래가 없는 날을 센다. 길어지면 기다리던 매수는 취소하고, 매도는 거래가 재개될 때까지 남긴다.
         // 들고 있던 종목은 마지막 종가로 평가하고 자리도 그대로 차지한다. 그 시점에는 상장폐지될지 알 수 없기 때문이다
         for (const t of open) idle.set(t, 0);
-        for (const t of list) if (t.ccy === ccy && !t.at.has(d) && (pos.has(t) || orders.has(t))) {
+        for (const t of list) if (t.ccy === ccy && !t.at.has(d) && !t.miss.has(d) && (pos.has(t) || orders.has(t))) {
           const n = (idle.get(t) || 0) + 1, o = orders.get(t); idle.set(t, n);
           if (n === O.halt && pos.has(t)) halts.push({ id: t.id, d });
           if (n >= O.halt && o?.list) { const want = o.list.reduce((s, q) => s + q.amt, 0); orders.delete(t); missed.push({ d, id: t.id, why: '거래 정지', want, got: 0, rest: want }); }
@@ -242,10 +248,12 @@
   // 대상은 첫 거래일까지 알 수 있는 것(상장일, 그 전의 상장폐지)으로만 고른다. 그 뒤에 거래가 있었는지는 보지 않는다.
   // 첫날 이미 멈춰 있던 종목도 몫을 받고, 5거래일 안에 재개되지 않으면 그 몫은 현금으로 남는다.
   // 산 뒤에 거래가 멈춘 종목은 simulate 의 거래 정지 · 상장폐지 처리를 따른다.
+  // 첫 거래일은 시장이 열린 첫날이다. 그날 기존 종목이 모두 멈춰 있었어도 며칠 뒤 상장한 종목을 넣지 않는다.
   // 시작일이 없으면 목록에서 가장 이른 거래일부터 본다. 받은 배당금은 다시 투자하지 않는다.
   function hold(list, fx, options) {
-    const O = { ...OPTIONS, ...options }, firsts = list.map(t => t.d.find(d => (!O.from || d >= O.from) && (!O.to || d <= O.to))).filter(Boolean).sort();
-    const L = list.filter(t => t.d[0] <= firsts[0] && !(t.end && t.end.d <= firsts[0])), idle = { entry: () => null, manage: () => null, still: () => false };
+    const O = { ...OPTIONS, ...options }, born = list.map(t => t.days[0]).filter(Boolean).sort()[0], a = [O.from || '', born || ''].sort()[1];
+    const day = [...list.map(t => t.days), ...new Set(list.map(t => O.calendar?.[t.ccy] || []))].map(q => q.find(d => d >= a && (!O.to || d <= O.to))).filter(Boolean).sort()[0];
+    const L = list.filter(t => t.days[0] <= day && !(t.end && t.end.d <= day)), idle = { entry: () => null, manage: () => null, still: () => false };
     const r = simulate(L, fx, idle, { ...O, maxPos: L.length, initial: L.map(t => ({ t, weight: 100 / L.length, sig: { score: 0, split: 1 } })) });
     return { ...r, skipped: list.filter(t => !r.fills.some(q => q.id === t.id)).map(t => t.id) };
   }

@@ -44,14 +44,65 @@ test('다 팔면 결과가 그 값에서 멈추고, 판 뒤의 가격은 하락�
   const r = E.holdReport(H, T([100, 95, 90, 85, 88, 50, 120]), [...B, sell(4, 10, 88)]); assert.strictEqual(r.left, 0); assert.strictEqual(r.end, day(4)); near(r.now.pnl, -120); near(r.drop, (85 / 90 - 1) * 100); assert.strictEqual(r.back, null);
 });
 test('결정하기 전의 매도는 세지 않고, 같은 날은 저장한 시각으로 가른다', () => {
-  const t = T([100, 95, 90, 80]), l = [buy(0, 20, 100), sell(2, 10, 91, '2020-01-03T01:00:00Z')]; near(E.holdReport({ ...H, at: '2020-01-03T02:00:00Z' }, t, l).left, 1); near(E.holdReport({ ...H, at: '2020-01-03T00:00:00Z' }, t, l).left, .5);
+  const t = T([100, 95, 90, 80]), l = [buy(0, 20, 100), sell(2, 10, 91, '2020-01-03T01:00:00Z')]; near(E.holdReport({ ...H, at: '2020-01-03T02:00:00Z' }, t, l).left, 1); near(E.holdReport({ ...H, qty: 20, at: '2020-01-03T00:00:00Z' }, t, l).left, .5);
+  // 시세 기준일보다 늦은 날짜로 이미 적어 둔 매수는 결정할 때의 수량에 들어 있다
+  const b = [buy(0, 5, 100), { ...buy(3, 5, 100), at: '2020-01-04T01:00:00Z' }]; near(E.holdReport({ ...H, at: '2020-01-04T02:00:00Z', on: day(3) }, T([100, 95, 90]), b).now.pnl, -100);
 });
 test('시세 보관 기간이 지나도 저장해 둔 결과를 잇는다', () => {
   const c = [100, 95, 90, 70, ...Array.from({ length: 160 }, (_, i) => 80 + i / 5)], t = T(c), full = E.holdReport(H, t, B), early = E.holdReport(H, T(c.slice(0, 130)), B), cut = { d: t.d.slice(40), c: t.c.slice(40) };
   const r = E.holdReport({ ...H, snap: JSON.parse(JSON.stringify(early.snap)) }, cut, B); for (const k of ['sell', 'now', 'marks', 'drop', 'low', 'back', 'days']) assert.deepStrictEqual(r[k], full[k], k);
-  const none = E.holdReport(H, cut, B); assert.strictEqual(none.marks[5], null);
+  assert(/저장해 둔 종가가 없어/.test(E.holdReport(H, cut, B).error));
 });
 test('액면분할로 과거 가격이 바뀌면 틀린 값을 내지 않고 이유를 알린다. 잘못된 기록도 마찬가지다', () => {
   assert(/액면분할/.test(E.holdReport(H, T([50, 47.5, 45, 44]), B).error)); assert(/잘못/.test(E.holdReport({ ...H, sellPx: 0 }, T([100, 95, 90]), B).error)); assert(/시세가 없/.test(E.holdReport({ ...H, date: day(9) + 'x' }, T([100, 95, 90]), B).error));
+});
+
+// ── GPT 6차 지적의 회귀 시험 ──
+test('6차 ①. 기준일 뒤의 매매 기록은 수량, 매도일, 손익 어디에도 넣지 않고 건수만 알린다', () => {
+  const t = T([100, 95, 90, 85]), r = E.holdReport(H, t, [...B, sell(9, 10, 70)]); near(r.now.pnl, -150); assert.deepStrictEqual([r.left, r.end, r.state, r.later, r.asof], [1, null, 'open', 1, day(3)]);
+  const { later, ...a } = r, { later: z, ...b } = E.holdReport(H, t, B); assert.deepStrictEqual(a, b); assert.strictEqual(z, 0);
+  const q = E.holdReport(H, T([100, 95, 90, 85, 80, 80, 80, 80, 80, 75]), [...B, sell(9, 10, 70)]); assert.deepStrictEqual([q.left, q.end, q.later], [0, day(9), 0]); near(q.now.pnl, -300);       // 그날 시세가 들어오면 반영한다
+});
+test('6차 ②. 전량 매도한 날 종가가 평단을 넘어도 원금 회복이 아니라 손실 확정이다', () => {
+  const r = E.holdReport(H, T([100, 95, 90, 105, 130]), [...B, sell(3, 10, 80)]); near(r.now.pnl, -200); assert.deepStrictEqual([r.state, r.back, r.price, r.need], ['loss', null, { d: day(3), days: 1 }, null]);
+  assert.strictEqual(E.holdReport(H, T([100, 95, 90, 105]), [...B, sell(3, 10, 104)]).state, 'done');
+  const once = E.holdReport(H, T([100, 95, 90, 101, 85]), [...B, sell(4, 10, 85)]); assert.strictEqual(once.state, 'loss'); assert.strictEqual(once.back.d, day(3));       // 한때 회복했어도 마지막은 손실 확정이다
+});
+test('6차 ③. 부분 매도 뒤에는 순매도대금과 남은 평가 금액의 합으로 원금 회복을 본다', () => {
+  const go = (c, fee = 0) => E.holdReport({ ...H, fee }, T([100, 95, 90, 85, c]), [...B, sell(3, 5, 80)]), r = go(100); near(r.now.pnl, -100); assert.deepStrictEqual([r.state, r.back, r.price.d], ['open', null, day(4)]); near(r.need, 120);
+  assert.strictEqual(go(119.9).back, null); assert.strictEqual(go(120).back.d, day(4)); assert.strictEqual(go(120).state, 'back'); assert.strictEqual(go(120, 1).back, null); near(go(120, 1).need, (1000 - 396) / (5 * .99));
+});
+test('6차 ④. 보관 기간이 지난 뒤 매도 가정 가격, 비용, 매매 기록을 고쳐도 처음부터 계산한 것과 같다', () => {
+  const t = T([100, 95, 90, 88, 87, 86, 85.5, 85, 84, 83, 82]), snap = JSON.parse(JSON.stringify(E.holdReport(H, t, B).snap)), cut = { d: t.d.slice(5), c: t.c.slice(5) };
+  near(E.holdReport({ ...H, snap }, cut, B).marks[5].diff, -50); near(E.holdReport({ ...H, sellPx: 80, snap }, cut, B).marks[5].diff, 50);
+  for (const [h, l] of [[{ sellPx: 80 }, B], [{ fee: 1 }, B], [{}, [...B, sell(4, 5, 87)]], [{}, [...B, sell(4, 10, 87)]]]) assert.deepStrictEqual(E.holdReport({ ...H, ...h, snap }, cut, l), E.holdReport({ ...H, ...h }, t, l));
+});
+test('6차 ④. 다시 계산할 자료가 없거나 어긋나면 결과를 내지 않고 이유를 알린다', () => {
+  const t = T([100, 95, 90, 88, 87, 86, 85.5, 85, 84, 83, 82]), snap = E.holdReport(H, t, B).snap, cut = { d: t.d.slice(5), c: t.c.slice(5) }, err = (s, x = cut) => E.holdReport({ ...H, snap: s }, x, B).error;
+  assert(/온전하지/.test(err({ upto: day(9), marks: { 5: { diff: -50 } } }))); assert(/온전하지/.test(err({ ...snap, c: snap.c.slice(1) }))); assert(/온전하지/.test(err({ ...snap, c: snap.c.map((v, i) => i === 2 ? null : v) }))); assert(/온전하지/.test(err({ ...snap, d: snap.d.map((d, i) => i ? d : day(1)) })));
+  assert(/액면분할/.test(err(snap, { d: cut.d, c: cut.c.map(v => v / 2) }))); assert(/액면분할/.test(err({ ...snap, c: snap.c.map(v => v / 2) })));
+  // 저장한 날과 지금 시세 사이가 비면 저장한 날까지만 계산한다
+  const gap = E.holdReport({ ...H, snap: { d: snap.d.slice(0, 7), c: snap.c.slice(0, 7), o: null } }, { d: [day(20), day(21)], c: [50, 50] }, [...B, sell(21, 10, 50)]); assert.deepStrictEqual([gap.asof, gap.cut, gap.left, gap.marks[20], gap.later], [day(8), true, 1, null, 1]); near(gap.marks[5].diff, -50);
+});
+test('6차 ④. 결정하기 전의 매매 기록이 바뀌면 옛 수량으로 계산하지 않고 바뀐 수량과 평단을 알려준다', () => {
+  const t = T([100, 95, 90, 85]); assert(/매매 기록이 바뀌어/.test(E.holdReport(H, t, []).error)); assert.strictEqual(E.holdReport(H, t, []).fix, null);
+  const r = E.holdReport(H, t, [buy(0, 10, 110)]); assert(/매매 기록이 바뀌어/.test(r.error)); assert.deepStrictEqual(r.fix, { qty: 10, avg: 110 }); near(E.holdReport({ ...H, ...r.fix }, t, [buy(0, 10, 110)]).now.pnl, -250);
+  assert(E.holdReport(H, t, [...B, { ...buy(1, 5, 95), at: '2020-02-01' }]).error);        // 결정하기 전 날짜의 매수를 뒤늦게 넣었다
+});
+test('6차 ⑤. 다음 거래일이 지나고 그 시가를 알아야 확정이다. 그 전에는 임시다', () => {
+  const t = T([100, 95, 90, 85]), o = { ...t, o: [99, 96, 93, 88] }, first = T([100, 95, 90]), go = (h, x) => { const r = E.holdReport({ ...H, ...h }, x, B); return [r.fixed, r.sellPx]; };
+  assert.deepStrictEqual(go({ est: true }, t), [false, 90]); assert.deepStrictEqual(go({ est: false, sellPx: 87 }, first), [false, 87]); assert.deepStrictEqual(go({ est: false, sellPx: 87 }, t), [true, 87]);
+  assert.deepStrictEqual(go({ est: true }, o), [true, 88]); assert.deepStrictEqual(go({ est: false, sellPx: 87 }, o), [true, 87]); assert.deepStrictEqual(go({ est: true }, { ...first, o: [99, 96, 93] }), [false, 90]);
+  const s = E.holdReport({ ...H, est: true }, o, B).snap; assert.deepStrictEqual(go({ est: true, snap: s }, { d: [day(3)], c: [85] }), [true, 88]);       // 저장해 둔 시가도 쓴다
+});
+test('6차 ⑤. 통계는 확정과 임시를 섞지 않고, 계산하지 못한 기록은 건수만 센다', () => {
+  const t = T([100, 95, 90, 90, 90, 90, 90, 95]), go = h => E.holdReport({ ...H, ...h }, t, B), s = E.holdStats([go({ est: false, sellPx: 90 }), go({ est: false, sellPx: 99 }), go({ est: true, sellPx: 50 }), { error: 'x' }]);
+  assert.deepStrictEqual([s.fixed.n, s.temp.n, s.bad], [2, 1, 1]); assert.deepStrictEqual([s.fixed.marks[5].n, s.fixed.marks[5].better, s.fixed.marks[20].n, s.fixed.marks[20].avg], [2, 1, 0, null]); near(s.fixed.marks[5].avg, .5); near(s.temp.marks[5].avg, 45);
+});
+test('6차 보강. 저장한 첫 종가만 어긋난 경우, 평단은 같고 수량만 바뀐 경우, 미리 적어 둔 뒷날의 매도, 거의 전부 판 경우', () => {
+  const t = T([100, 95, 90, 88, 87, 86, 85.5, 85, 84, 83, 82]), snap = E.holdReport(H, t, B).snap, cut = { d: t.d.slice(5), c: t.c.slice(5) };
+  assert(/액면분할/.test(E.holdReport({ ...H, snap: { ...snap, c: [45, ...snap.c.slice(1)] } }, cut, B).error)); assert.deepStrictEqual(E.holdReport(H, t, [buy(0, 20, 100)]).fix, { qty: 20, avg: 100 });
+  const l = [...B, { ...sell(9, 10, 70), at: '2020-01-02' }], h = { ...H, at: '2020-01-03T05:00:00Z', on: day(2) }; assert.deepStrictEqual([E.holdReport(h, { d: t.d.slice(0, 5), c: t.c.slice(0, 5) }, l).later, E.holdReport(h, t, l).end], [1, day(9)]);
+  assert.strictEqual(E.holdReport(H, t, [...B, sell(4, 10 - 1e-8, 87)]).end, day(4)); assert.strictEqual(E.holdReport({ ...H, est: true, snap: { ...snap, o: 88 } }, t, B).sellPx, 88);
 });
 console.log(`시험 ${n}개 모두 통과`);

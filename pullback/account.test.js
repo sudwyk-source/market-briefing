@@ -1,5 +1,5 @@
 // node pullback/account.test.js
-const assert = require('assert'), { read, merge, bars, fx: rates, ids, calendar, Engine: E, Account: A } = require('./load.js');
+const assert = require('assert'), { read, merge, bars, fx: rates, ids, calendar, GAP, Engine: E, Account: A } = require('./load.js');
 const near = (a, b, e = 1e-9) => assert(Math.abs(a - b) <= e * Math.max(1, Math.abs(b)), `${a} != ${b}`);
 const day = i => new Date(Date.UTC(2020, 0, 1) + i * 864e5).toISOString().slice(0, 10);
 const mk = (id, ccy, o, c, more = {}) => A.prep({ id, name: id, ccy, sector: '', d: c.map((_, i) => day(i)), o, h: c.map((x, i) => Math.max(x, o[i])), l: c.map((x, i) => Math.min(x, o[i])), c, v: c.map(() => 100), ...more });
@@ -413,5 +413,34 @@ test('자료 읽기: 상장폐지 정보와 시장 달력. 달력에는 거래�
   const P = require('../data/history/ENDS.json'); for (const id in P.end) { assert(P.src[id] && ids.includes(id) && P.end[id].px >= 0 && /^\d{4}-\d\d-\d\d$/.test(P.end[id].d), id); assert.deepStrictEqual(read(id).end, P.end[id]); }
   assert.deepStrictEqual(merge({ id: 'a', pay: { x: 1 } }, { y: 2 }, { d: 'z', px: 0 }), { id: 'a', pay: { x: 1, y: 2 }, end: { d: 'z', px: 0 } }); assert.deepStrictEqual(merge({ id: 'a' }), { id: 'a' });
   const c = calendar(ids.map(read)); assert(c.KRW.includes('2018-04-30') && !c.KRW.includes('2018-05-01') && c.USD.includes('2018-05-01')); assert.deepStrictEqual(c.USD, [...c.USD].sort());
+});
+
+// ── GPT 6차 지적의 회귀 시험 ──
+test('6차 ①. 시장 첫날 기존 종목이 모두 멈춰 있어도 며칠 뒤 상장한 종목은 첫 투자 대상이 아니다', () => {
+  const n = 10, f = flatDays(n), z = { v: f.map((_, i) => i < 2 ? 0 : 100) }, N = mk('n', 'KRW', f.slice(3), f.slice(3), { d: f.slice(3).map((_, i) => day(i + 3)) }), old = ['a', 'b'].map(k => mk(k, 'KRW', f, f, { v: f.map((_, i) => i < 4 ? 0 : 100) }));
+  const r = A.hold([...old, N], fx, { fee: 0 }); assert.deepStrictEqual(r.skipped, ['n']); assert.deepStrictEqual(r.fills.map(q => [q.d, q.id, Math.round(q.amt)]), [[day(4), 'a', 50], [day(4), 'b', 50]]);
+  // 원본에 봉이 아예 없고 시장 달력만 있어도 같다
+  const gone = f.slice(4), late = ['a', 'b'].map(k => mk(k, 'KRW', [10, ...gone], [10, ...gone], { d: [day(-5), ...gone.map((_, i) => day(i + 4))] })), cal = { KRW: [day(-5), ...f.map((_, i) => day(i))] };
+  assert.deepStrictEqual(A.hold([...late, N], fx, { fee: 0, from: day(0), calendar: cal }).skipped, ['n']); assert.deepStrictEqual(A.hold([mk('a', 'KRW', f, f, z), mk('b', 'KRW', f, f)], fx, { fee: 0 }).skipped, []);
+});
+test('6차 ②. 상장폐지일에 봉이 없고 그 뒤 시세가 남아 있어도 보유 기간은 폐지일까지만 센다', () => {
+  const n = 12, f = flatDays(n), k = mk('k', 'KRW', f, f), d = [0, 1, 2, 3, 6, 7, 8, 9].map(day), g = flatDays(8), go = (days, e) => A.simulate([k, mk('a', 'KRW', g.slice(0, days.length), g.slice(0, days.length), { d: days, end: { d: day(e), px: 10 } })], fx, script({ a: { 0: { in: {} } } }), { fee: 0 }).trades[0];
+  assert.deepStrictEqual([go(d, 5).out, go(d, 5).hold], [day(5), 2]); assert.strictEqual(go(d.slice(0, 4), 5).hold, 2); assert.strictEqual(go(d, 6).hold, 3);
+});
+test('6차 ③. 상장폐지 뒤에 시세가 남아 있어도 새로 사거나 다시 사지 않고, 주문도 내지 않는다', () => {
+  const n = 10, f = flatDays(n), always = { entry: () => ({ score: 0, split: 1 }), manage: () => null, still: () => true }, go = e => A.simulate([mk('a', 'KRW', f, f, { end: { d: day(e), px: 10 } })], fx, always, { fee: 0 });
+  const r = go(4); assert.deepStrictEqual(r.fills.map(q => [q.d, q.side]), [[day(1), 'buy'], [day(4), 'sell']]); assert.deepStrictEqual([r.missed.length, r.open.length, r.trades.length], [0, 0, 1]);
+  const z = go(0); assert.deepStrictEqual([z.fills.length, z.missed.length], [0, 0]);
+});
+test('6차 ④. 자료 누락은 거래 정지로 세지 않고, 거래소가 쉰 날의 봉은 달력에서 뺀다', () => {
+  const n = 14, f = flatDays(n), all = { KRW: f.map((_, i) => day(i)) }, s = script({ a: { 0: { in: {} } } }), go = miss => A.simulate([mk('a', 'KRW', f, f, { ...stop(n, 2, 12), miss })], fx, s, { calendar: all }).halts;
+  assert.deepStrictEqual(go([]), [{ id: 'a', d: day(6) }]); assert.deepStrictEqual(go([day(3), day(5)]), [{ id: 'a', d: day(8) }]); assert.deepStrictEqual(go(f.map((_, i) => day(i))), []);
+  assert(!calendar(ids.map(read)).KRW.includes('2015-08-14')); assert.deepStrictEqual(calendar([{ ccy: 'KRW', d: ['2015-08-13', '2015-08-14'] }, { ccy: 'USD', d: ['2015-08-14'] }]), { KRW: ['2015-08-13'], USD: ['2015-08-14'] });
+});
+test('6차 ④. 2022년까지 국내 종목의 거래량 0인 날은 모두 휴장, 거래 정지, 자료 누락 가운데 하나로 갈라져 있다', () => {
+  for (const f of ids.map(read).filter(f => f.ccy === 'KRW')) {
+    const zero = f.d.filter((d, i) => !f.v[i] && d <= GAP.to), box = [GAP.closed.KRW, GAP.halt[f.id] || [], GAP.missing[f.id] || []]; for (const d of zero) assert.strictEqual(box.filter(b => b.includes(d)).length, 1, f.id + d);
+    assert.strictEqual(box.flat().length, zero.length, f.id); for (const d of GAP.absent.KRW) assert(!f.d.includes(d)); assert.deepStrictEqual([...A.prep(f).miss], GAP.missing[f.id]);
+  }
 });
 console.log(`시험 ${count}개 모두 통과`);

@@ -228,41 +228,65 @@
   // 지금 가격이 어느 단계인가. 덜 움직이는 종목처럼 손절폭이 점검폭보다 크지 않으면 점검 없이 최종 검토다
   const lossLevel = (ret, stop, check) => ret <= -stop + 1e-9 ? 'final' : ret <= -check + 1e-9 ? 'check' : null;
 
-  // h = {date 결정한 날(그날 종가를 보고 결정), ref 그날 종가, qty, avg, sellPx 매도 가정 가격, fee 비용 %, snap?}, t = 시세, trades = 같은 종목 · 같은 구분의 매매 기록
+  // h = {date 결정한 날(그날 종가를 보고 결정), ref 그날 종가, qty, avg, sellPx 매도 가정 가격, est 종가로 어림했는가, fee 비용 %, at 저장 시각, on 저장한 날, snap?}
+  // t = 시세 {d, c, o?}, trades = 같은 종목 · 같은 구분의 매매 기록
+  // 기준일(asof)은 시세의 마지막 날 하나다. 남은 수량, 매도일, 손익이 모두 그날까지의 기록과 종가만 쓴다. 그 뒤의 매매 기록은 later 에 건수만 센다.
   // 결정할 때의 수량만 따라간다. 그 뒤에 더 산 수량은 넣지 않고, 일부를 팔면 보유 수량 가운데 판 비율만큼 판 것으로 본다.
-  // 금액은 종목 통화이고 배당 · 환율 변동은 없다. 아직 지나지 않은 기간은 값 없이 남은 거래일만 돌려준다.
+  // 금액은 종목 통화이고 배당 · 환율 변동 · 매수 비용은 없다. 아직 지나지 않은 기간은 값 없이 남은 거래일만 돌려준다.
+  // snap 에는 결과가 아니라 결정한 날부터의 종가를 둔다. 매도 가정 가격, 비용, 매매 기록을 고쳐도 늘 처음부터 다시 계산하기 위해서다
+  const splitErr = '액면분할 등으로 과거 가격이 바뀌어 비교할 수 없습니다', far = (a, b) => !(Math.abs(a / b - 1) <= .02);
+  function holdSeries(h, t) {
+    const at = t.d.indexOf(h.date), s = h.snap;
+    if (at >= 0) return far(t.c[at], h.ref) ? { error: splitErr } : { d: t.d.slice(at), c: t.c.slice(at), o: t.o?.[at + 1] ?? s?.o ?? null };
+    if (!t.d.length || t.d[0] <= h.date) return { error: '결정한 날의 시세가 없습니다' };
+    if (!s) return { error: '결정한 날의 시세가 보관 기간을 지났고 저장해 둔 종가가 없어 확인할 수 없습니다' };
+    if (!Array.isArray(s.d) || !Array.isArray(s.c) || s.d.length !== s.c.length || s.d[0] !== h.date || !s.c.every(v => v > 0)) return { error: '저장해 둔 종가가 온전하지 않아 다시 계산할 수 없습니다' };
+    if (far(s.c[0], h.ref)) return { error: splitErr };
+    const z = s.d.at(-1), k = t.d.indexOf(z);
+    if (k < 0) return { d: s.d, c: s.c, o: s.o ?? null, cut: true };           // 저장한 종가와 지금 시세 사이가 비었다. 저장한 날까지만 계산한다
+    return far(t.c[k], s.c.at(-1)) ? { error: splitErr } : { d: [...s.d, ...t.d.slice(k + 1)], c: [...s.c, ...t.c.slice(k + 1)], o: s.o ?? null };
+  }
   function holdReport(h, t, trades) {
-    const f = 1 - (h.fee ?? DEFAULTS.fee) / 100, n = t.d.length, z = t.d.findIndex(d => d > h.date), at = t.d.indexOf(h.date);
-    if (!(h.qty > 0 && h.avg > 0 && h.ref > 0 && h.sellPx > 0)) return { error: '기록의 가격이나 수량이 잘못됐습니다' };
-    // 액면분할이 있으면 야후가 과거 가격을 모두 고친다. 저장한 종가와 어긋나면 비교하지 않는다
-    if (at >= 0 && Math.abs(t.c[at] / h.ref - 1) > .02) return { error: '액면분할 등으로 과거 가격이 바뀌어 비교할 수 없습니다' };
-    const cash = h.qty * h.sellPx * f, base = h.qty * h.avg, sold = [];      // 판 기록 [{d, left 남은 비율, got 누적 매도대금}]
-    let left = 1, got = 0, q = 0, own = false;
-    for (const x of [...trades].sort((a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 : (a.at || '') < (b.at || '') ? -1 : (a.at || '') > (b.at || '') ? 1 : 0)) {
-      const after = own || x.date > h.date || (x.date === h.date && !!h.at && (x.at || '') > h.at);
-      if (after && !own) own = true;
+    const f = 1 - (h.fee ?? DEFAULTS.fee) / 100;
+    if (!(h.qty > 0 && h.avg > 0 && h.ref > 0 && h.sellPx > 0 && f > 0 && f <= 1)) return { error: '기록의 가격이나 수량, 비용이 잘못됐습니다' };
+    const S = holdSeries(h, t); if (S.error) return { error: S.error };
+    const { d, c } = S, n = d.length, seen = n - 1, asof = d[seen], on = h.on || (h.at || '').slice(0, 10);
+    // 결정하기 전의 기록: 날짜가 앞서거나, 이미 저장돼 있던 기록. 뒤늦게 넣은 옛 날짜의 기록도 여기에 든다
+    const before = x => x.date < h.date || (x.date === h.date && !(h.at && (x.at || '') > h.at)) || (!!h.at && !!x.at && x.at < h.at && x.date <= on);
+    const pre = position(trades.filter(before)), post = trades.filter(x => !before(x)).sort((a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 : (a.at || '') < (b.at || '') ? -1 : (a.at || '') > (b.at || '') ? 1 : 0);
+    if (Math.abs(pre.qty / h.qty - 1) > 1e-6 || Math.abs(pre.avg / h.avg - 1) > 1e-4) return { error: '결정하기 전의 매매 기록이 바뀌어 수량이나 평단이 맞지 않습니다', fix: pre.qty > 0 ? { qty: pre.qty, avg: pre.avg } : null };
+    // 매도 가정 가격. 직접 넣은 값, 시세에 있는 다음 거래일 시가 순으로 쓴다. 다음 거래일이 오기 전이거나 둘 다 없으면 결정한 날 종가로 어림한 임시 결과다
+    const typed = h.est === false && seen >= 1, auto = !typed && S.o > 0, fixed = typed || auto, sellPx = auto ? S.o : h.sellPx;
+    const cash = h.qty * sellPx * f, base = h.qty * h.avg, sold = [];      // 판 기록 [{d, left 남은 비율, got 누적 순매도대금}]
+    let left = 1, got = 0, q = pre.qty;
+    for (const x of post) {
+      if (x.date > asof) break;
       if (x.side === 'buy') { q += x.qty; continue; }
-      const u = Math.min(x.qty, q), part = q > 0 ? u / q : 0; q -= u; if (!after || left <= 0) continue;
+      const u = Math.min(x.qty, q), part = q > 0 ? u / q : 0; q -= u; if (left <= 0) continue;
       got += h.qty * left * part * x.px * f; left *= 1 - part; if (left < 1e-6) left = 0; sold.push({ d: x.date, left, got });
     }
-    // 그날 종가까지의 평가 금액
-    const value = (d, c) => { const s = sold.filter(x => x.d <= d).at(-1) || { left: 1, got: 0 }; return s.got + h.qty * s.left * c * f; };
-    const out = (d, c) => { const v = value(d, c); return { d, c, move: (c / h.ref - 1) * 100, pnl: v - base, ret: (v / base - 1) * 100, diff: v - cash }; };
-    const end = left ? null : sold.at(-1).d, snap = h.snap || {}, whole = at >= 0, from = whole ? at + 1 : Math.max(0, z);
-    if (!whole && n && t.d[0] <= h.date) return { error: '결정한 날의 시세가 없습니다' };
-    const seen = whole ? n - 1 - at : null, marks = {};
-    for (const k of HOLD_DAYS) marks[k] = whole ? (seen >= k ? out(t.d[at + k], t.c[at + k]) : { wait: k - seen }) : snap.marks?.[k] || null;
-    // 가장 낮았던 종가와 평단을 되찾은 날. 다 팔았으면 판 날까지만 본다
-    let low = whole ? null : snap.low || null, back = whole ? null : snap.back || null, days = whole ? 0 : snap.days || 0;
-    for (let i = from; i < n && !(end && t.d[i] > end); i++) {
-      if (!whole && snap.upto && t.d[i] <= snap.upto) continue;
-      days++; if (!low || t.c[i] < low.c) low = { d: t.d[i], c: t.c[i] }; if (!back && t.c[i] >= h.avg) back = { d: t.d[i], days };
+    // 그날 종가까지의 자산 = 누적 순매도대금 + 남은 수량의 평가 금액
+    const value = i => { const s = sold.filter(x => x.d <= d[i]).at(-1) || { left: 1, got: 0 }; return s.got + h.qty * s.left * c[i] * f; };
+    const out = i => { const v = value(i); return { d: d[i], c: c[i], move: (c[i] / h.ref - 1) * 100, pnl: v - base, ret: (v / base - 1) * 100, diff: v - cash, gain: (v - cash) / base * 100 }; };
+    const marks = {}; for (const k of HOLD_DAYS) marks[k] = seen >= k ? out(k) : S.cut ? null : { wait: k - seen };
+    // 가장 낮았던 종가, 주가가 평단을 되찾은 날(price), 실제 투자원금을 되찾은 날(back). 다 팔았으면 판 날까지만 본다
+    const end = left ? null : sold.at(-1).d; let low = null, price = null, back = null, days = 0;
+    for (let i = 1; i < n && !(end && d[i] > end); i++) {
+      days++; if (!low || c[i] < low.c) low = { d: d[i], c: c[i] };
+      if (!price && c[i] >= h.avg * (1 - 1e-9)) price = { d: d[i], days }; if (!back && value(i) >= base * (1 - 1e-9)) back = { d: d[i], days };
     }
-    const now = n ? out(t.d[n - 1], t.c[n - 1]) : null;
-    return { sell: { pnl: cash - base, ret: (cash / base - 1) * 100, cash }, now, left, end, days, marks,
-      drop: low ? Math.min(0, (low.c / h.ref - 1) * 100) : null, low, back,
-      snap: { upto: end && end < t.d[n - 1] ? end : t.d[n - 1], days, low, back, marks: Object.fromEntries(Object.entries(marks).filter(([, m]) => m && !m.wait)) } };
+    const now = out(seen), whole = now.pnl >= -base * 1e-9;
+    return { asof, fixed, sellPx, sell: { pnl: cash - base, ret: (cash / base - 1) * 100, cash }, now, left, end, later: post.filter(x => x.date > asof).length, days, marks, cut: !!S.cut,
+      drop: low ? Math.min(0, (low.c / h.ref - 1) * 100) : null, low, price, back,
+      // state: open 보유 중, back 보유 중이고 원금 이상, loss 다 팔아 손실 확정, done 다 팔았고 원금 이상. need: 남은 수량으로 원금을 되찾는 가격
+      state: end ? whole ? 'done' : 'loss' : whole ? 'back' : 'open', need: left ? Math.max(0, base - got) / (h.qty * left * f) : null,
+      snap: { d, c, o: S.o ?? null } };
+  }
+  // 여러 기록의 통계. 확정과 임시를 섞지 않고, 계산하지 못한 기록은 건수만 센다. gain 은 매도대금을 현금으로 둔 것과의 차이를 산 금액으로 나눈 %다
+  function holdStats(list) {
+    const ok = list.filter(r => !r.error), part = L => Object.fromEntries(HOLD_DAYS.map(k => { const g = L.map(r => r.marks[k]).filter(m => m && !m.wait).map(m => m.gain); return [k, { n: g.length, better: g.filter(v => v > 0).length, avg: g.length ? g.reduce((s, v) => s + v, 0) / g.length : null }]; }));
+    const F = ok.filter(r => r.fixed), T = ok.filter(r => !r.fixed); return { fixed: { n: F.length, marks: part(F) }, temp: { n: T.length, marks: part(T) }, bad: list.length - ok.length };
   }
 
-  root.Engine = { DEFAULTS, VARIANTS, MIN, HOLD_DAYS, checkMin, minBuy, sma, indicators, checks, trendOk, entryOk, bands, gateMap, runOne, backtest, position, lossLevel, holdReport };
+  root.Engine = { DEFAULTS, VARIANTS, MIN, HOLD_DAYS, checkMin, minBuy, sma, indicators, checks, trendOk, entryOk, bands, gateMap, runOne, backtest, position, lossLevel, holdReport, holdStats };
 })(typeof window !== 'undefined' ? window : globalThis);
