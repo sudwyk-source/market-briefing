@@ -103,6 +103,22 @@ def _yahoo_rows(sym, rng):
             continue                      # 거래 정지일 등 빈 칸은 버린다
         d = dt.datetime.fromtimestamp(t, dt.timezone.utc).strftime("%Y-%m-%d")
         rows.append((d, r2(h), r2(l), r2(c), int(v or 0)))
+
+    # 마감 뒤 다음 개장 전까지, 야후가 마지막 거래일 봉을 빈 칸으로 주는 때가 있다.
+    # 그날 값은 meta 의 regularMarket* 에 들어 있으므로 거기서 채운다.
+    m = res.get("meta") or {}
+    mt, mc = m.get("regularMarketTime"), m.get("regularMarketPrice")
+    mh, ml = m.get("regularMarketDayHigh"), m.get("regularMarketDayLow")
+    mv = m.get("regularMarketVolume")
+    if sym == "NVDA":
+        print("진단", rng, "마지막 봉", dt.datetime.fromtimestamp(ts[-1], dt.timezone.utc),
+              {k: q[k][-1] for k in ("open", "high", "low", "close", "volume")},
+              "| meta", dt.datetime.fromtimestamp(mt, dt.timezone.utc) if mt else None, mc, mh, ml, mv)
+    if mt and mc and mh and ml and mv:
+        tz = ZoneInfo(m.get("exchangeTimezoneName") or "America/New_York")
+        md = dt.datetime.fromtimestamp(mt, tz).strftime("%Y-%m-%d")
+        if rows and md > rows[-1][0]:
+            rows.append((md, r2(mh), r2(ml), r2(mc), int(mv)))
     return rows
 
 
