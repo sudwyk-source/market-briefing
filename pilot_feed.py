@@ -14,17 +14,34 @@ px 와 meta 에만 쓴다. 사용자의 기록(trades, flows, holds, plans, sett
 종목 문서에는 수집한 값에 더해 아래를 남긴다.
   fix     뒤늦게 바뀐 지난 값의 이력 [{d 날짜, k 칸, was, now, at 바뀐 것을 받은 시각}]
   filled  종가를 보완했던 날을 나중의 정식 종가와 견준 결과 [{d, px 보완한 값, at 그 가격의 기록 시각, final 정식 종가, seen}]
-  halt    거래량이 0 이고 가격이 전날 종가 그대로인 날. 거래 정지로 본다
+  halt    거래량이 0 이고 시가까지 전날 종가 그대로인 날. 거래 정지로 추정한다. 공식 거래 정지 자료를 받는 것은 아니다
+  kept    새 자료에서 빈 칸이 된 시가 · 거래량을 전에 받은 값으로 남긴 것 [{d, k, px, from 처음 받은 시각, at 남긴 시각}]
+  gap     거래소가 열린 날인데 새로 받아도 봉이 없는 날
+  short   자료가 짧은데 상장일을 받지 못해 까닭을 확인하지 못한 경우의 거래일 수
+  divAsk  같은 배당의 정정인지 다른 배당인지 알 수 없어 둘 다 남긴 것 [{d, amt, by 새로 온 날, to 새로 온 금액}]
 meta/app 의 runs 에는 시장별 결과, fxRun 에는 환율의 결과를 따로 적는다.
+  runs.<시장>.wait  종가를 보완해 저장했고 아직 정식 종가와 견주지 못한 날 {종목: [날짜]}
+
+기준값. 「초과」는 그 값까지 받고, 넘으면 받지 않는다는 뜻이다. 소수 계산의 끝자리 차이(EPS)는 넘은 것으로 보지 않는다.
+  시계 오차      받은 시각과 가격 기록 시각은 지금보다 5분(AHEAD) 넘게 앞서면 받지 않는다
+  지난 값의 정정  전에 받은 종가와 5% 초과로 다른 날이 하루라도 있거나, 1% 초과로 다른 날이 3일 이상이면 받지 않는다. 환율도 같다
+  배당의 정정    금액이 같고 날짜가 3일 안에서 옮겨진 것만 같은 배당으로 본다. 7일 안의 나머지는 둘 다 남기고 확인을 부탁한다
 """
 import argparse, datetime as dt, json, os, re, subprocess, sys, time
 from zoneinfo import ZoneInfo
-from market_days import ZONE, calendar, due_day, is_open, ready_at  # noqa: F401
+from market_days import ZONE, at_close, calendar, due_day, expiring, is_open, ready_at  # noqa: F401
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO, BRANCH, FLOW, SRC = "sudwyk-source/market-briefing", "claude/loving-dirac-12yi6y", "ohlcv-collect.yml", "data/ohlcv-pilot.json"
 KEYS, KEEP, LOG = "dohlcv", 400, 50          # KEEP 은 ohlcv.py 가 남기는 거래일 수, LOG 는 남길 이력의 수
-FILES, BYTES = 49, 900_000                   # 화면 저장 도구가 한 번에 받는 양(문서 50개, 960KiB)보다 작게
+FILES, BYTES, DOC = 49, 900_000, 250_000     # 화면 저장 도구가 한 번에 받는 양(문서 50개, 960KiB)과 문서 하나의 한도(256KiB)보다 작게
+AHEAD, EPS = dt.timedelta(minutes=5), 1e-9
+NEED = ("fill", "novol", "split", "pxAt")    # 수집 도구가 늘 적는 칸. 없으면 종가의 출처를 알 수 없는 옛 파일이다
+BAND = {"KRW": (.69, 1.31), "USD": (.4, 2.5)}   # 하루에 이 배수를 벗어나면 급변으로 본다. 국내는 하루 30%가 한도다
+WAIT = 5                                     # 보완한 종가를 정식 종가와 견주려고 새로 받아 보는 거래일 수
+
+
+NAME = dict(zip("ohlcv", ("시가", "고가", "저가", "종가", "거래량")))
 
 
 def docs(path):
@@ -61,13 +78,36 @@ def when(x):
         return None
 
 
-def split_of(new, last):
-    """전에 받은 마지막 날 뒤에 일어난 액면분할의 배수. 기록을 주지 않는 출처면 None"""
+def clock():
+    return dt.datetime.now(dt.timezone.utc)
+
+
+def over(a, b, lim):
+    """a 가 b 와 lim 을 넘게 다른가. 정확히 lim 이면 넘은 것이 아니다"""
+    return abs(a / b - 1) > lim + EPS
+
+
+def apart(a, b):
+    return abs((dt.date.fromisoformat(a) - dt.date.fromisoformat(b)).days)
+
+
+def bad_time(x, now, what):
+    """시각 글자의 문제. 없으면 None. 시간대가 없으면 읽을 수 없는 것으로 본다"""
+    t = when(x)
+    if t is None:
+        return f"{what}을 알 수 없음"
+    return f"{what}이 지금보다 앞섬 ({t.astimezone(ZoneInfo('Asia/Seoul')):%Y-%m-%d %H:%M})" if t > now + AHEAD else None
+
+
+def split_of(new, old):
+    """전에 받은 마지막 날 뒤에 새로 일어난 액면분할의 배수. 여러 번이면 모두 곱한다. 기록을 주지 않는 출처면 None.
+    전에 이미 받은 분할의 날짜만 며칠 옮겨진 것은 새 분할이 아니다"""
     if new.get("split") is None:
         return None
-    k = 1.
+    k, had = 1., old.get("split") or {}
     for d, x in new["split"].items():
-        k *= x if d > last else 1
+        if d > old["d"][-1] and not any(abs(x - y) < 1e-6 and apart(d, e) <= 7 and e not in new["split"] for e, y in had.items()):
+            k *= x
     return k
 
 
@@ -76,12 +116,34 @@ def leap(d, c, old, low, high):
     if len(c) < 2 or (old and d[-1] <= old["d"][-1]):
         return None
     r = c[-1] / c[-2]
-    return None if low <= r <= high else r
+    return None if low - EPS <= r <= high + EPS else r
 
 
-def why_not(new, old, due, ccy=None, keep=KEEP, cal=None):
-    """새 일봉을 받을 수 없는 이유. 문제가 없으면 None"""
-    ccy, cal = ccy or new.get("ccy"), cal or calendar()
+def spike(d, c, old, low, high):
+    """전에 받은 날 뒤로 새로 들어온 날 가운데 하루만 튀었다가 되돌아온 날. 갱신이 여러 날 멈췄다가 이어질 때 중간의 잘못된 봉을 찾는다"""
+    for i in range(1, len(c) - 1):
+        if old and d[i] <= old["d"][-1]:
+            continue
+        a, b = c[i] / c[i - 1], c[i + 1] / c[i]
+        if (a > high + EPS and b < 1 / high + EPS) or (a < low - EPS and b > 1 / low - EPS):
+            return d[i]
+    return None
+
+
+def holes(new, old, ccy, cal):
+    """거래소가 열렸는데 봉이 없는 날. 전 자료가 있으면 그 마지막 날 뒤만 본다"""
+    d = set(new["d"])
+    a = dt.date.fromisoformat(max(old["d"][-1] if old else new["d"][0], cal["from"]))
+    n = (dt.date.fromisoformat(new["d"][-1]) - a).days
+    return [x.isoformat() for x in (a + dt.timedelta(days=i) for i in range(1, n)) if is_open(ccy, x, cal) and x.isoformat() not in d]
+
+
+def why_not(new, old, due, ccy=None, keep=KEEP, cal=None, now=None, gap=()):
+    """새 일봉을 받을 수 없는 이유. 문제가 없으면 None. gap 은 앞선 확인에서도 비어 있던 날"""
+    ccy, cal, now = ccy or new.get("ccy"), cal or calendar(), now or clock()
+    lost = [k for k in NEED if k not in new]
+    if lost:
+        return f"옛 수집 도구가 만든 자료라 종가의 출처를 확인할 수 없음 ({', '.join(lost)} 칸이 없음)"
     if any(not isinstance(new.get(k), list) or len(new[k]) != len(new["d"]) for k in KEYS):
         return "칸의 길이가 다름"
     d, o, h, l, c, v = (new[k] for k in KEYS)
@@ -93,10 +155,11 @@ def why_not(new, old, due, ccy=None, keep=KEEP, cal=None):
         return f"확정되지 않은 {d[-1]} 종가가 들어 있음"
     if d[-1] < due:
         return f"{due} 종가가 없음"
-    # 마지막 날의 확정 대기 시간이 지난 뒤에 받은 자료여야 한다
+    # 마지막 날의 확정 대기 시간이 지난 뒤에 받은 자료여야 한다. 가격의 기록 시각은 주지 않는 출처가 있어, 있을 때만 본다
     got, ready = when(new.get("got")), ready_at(ccy, dt.date.fromisoformat(due), cal)
-    if got is None:
-        return "받은 시각을 알 수 없음"
+    bad = bad_time(new.get("got"), now, "받은 시각") or (new["pxAt"] is not None and bad_time(new["pxAt"], now, "가격의 기록 시각"))
+    if bad:
+        return bad
     if got < ready:
         return f"종가가 확정되기 전에 받은 자료 ({got.astimezone(ZoneInfo('Asia/Seoul')):%m-%d %H:%M}, 확정은 {ready.astimezone(ZoneInfo('Asia/Seoul')):%m-%d %H:%M}부터)"
     shut = [x for x in d if cal["from"] <= x <= cal["to"] and not is_open(ccy, dt.date.fromisoformat(x), cal)]
@@ -114,32 +177,65 @@ def why_not(new, old, due, ccy=None, keep=KEEP, cal=None):
             return f"시가가 고가와 저가를 벗어남 ({day})"
         if not isinstance(v[i], int) or isinstance(v[i], bool) or v[i] < 0:
             return f"거래량이 잘못됨 ({day})"
-    if v[-1] == 0 and (d[-1] in (new.get("novol") or []) or not halted(new, len(d) - 1)):
-        return f"가격은 움직였는데 거래량이 0 ({d[-1]})"
+    # 거래량 0 은 모든 날에서 본다. 받지 못한 것(novol)과 실제 0 을 나눈다
+    for i in (i for i, x in enumerate(v) if x == 0 and i > 0):
+        if d[i] in (new["novol"] or []):
+            if i == len(d) - 1:
+                return f"거래량을 받지 못함 ({d[i]}). 거래량이 0 인 것과 다름"
+        elif not h[i] == l[i] == c[i] == c[i - 1]:
+            return f"가격은 움직였는데 거래량이 0 ({d[i]})"
+        elif not halted(new, i):
+            return f"시가가 없고 거래량이 0 이라 거래 정지인지 자료가 빠진 것인지 알 수 없음 ({d[i]})"
+    # 마지막 가격으로 보완한 종가는 여기서 다시 확인한다. 수집 도구가 확인했다고 믿지 않는다
+    for day, x in (new["fill"] or {}).items():
+        t = when((x or {}).get("at")) if isinstance(x, dict) else None
+        if day not in d or t is None or not num(x.get("px")):
+            return f"보완한 종가의 기록이 잘못됨 ({str(day)[:12]})"
+        if not at_close(ccy, dt.date.fromisoformat(day), t, cal):
+            return f"보완한 종가의 기록 시각이 {day} 마감 시각과 맞지 않음 ({t.astimezone(ZoneInfo(ZONE[ccy])):%m-%d %H:%M} 현지)"
+        i = d.index(day)
+        if abs(x["px"] - c[i]) > .0051 or not l[i] * .9999 <= x["px"] <= h[i] * 1.0001:
+            return f"보완한 가격 {x['px']:g}이 저장할 종가나 그날의 범위와 맞지 않음 ({day})"
+        if t > got + AHEAD:
+            return f"보완한 가격이 받은 시각보다 뒤에 기록됨 ({day})"
+    band = BAND[ccy]
+    miss = [x for x in holes(new, old, ccy, cal) if x not in gap]
+    if miss and (old or new.get("born")):
+        return f"거래일의 봉이 빠짐 ({', '.join(miss[-3:])}{' 등 ' + str(len(miss)) + '일' if len(miss) > 3 else ''}). 새로 받아도 비어 있으면 표시를 달고 받음"
+    x = spike(d, c, old, *band)
+    if x:
+        return f"{x} 하루만 가격이 크게 튀었다가 돌아옴"
     cut = 1.
     if old:
-        was, now = dict(zip(old["d"], old["c"])), dict(zip(d, c))
-        gone = [x for x in was if x >= d[0] and x not in now]
+        was, cur = dict(zip(old["d"], old["c"])), dict(zip(d, c))
+        gone = [x for x in was if x >= d[0] and x not in cur]
         if gone:
             return f"있던 날이 빠짐 ({gone[-1]})"
         if len(d) < min(len(old["d"]), keep):
             return f"거래일이 {len(old['d'])}일에서 {len(d)}일로 줄어듦"
-        both = [x for x in was if x in now]
-        if len(both) < min(len(was), len(now)) * .8:
+        both = [x for x in was if x in cur]
+        if len(both) < min(len(was), len(cur)) * .8:
             return "전에 받은 자료와 이어지지 않음"
-        r = sorted(now[x] / was[x] for x in both)
-        mid, k = r[len(r) // 2], split_of(new, old["d"][-1])     # 액면분할이면 모든 날이 같은 비율로 바뀐다
+        r = sorted(cur[x] / was[x] for x in both)
+        near = [x for x in old.get("split") or {} if new.get("split") is not None and x >= d[0] and x not in new["split"] and any(apart(x, y) <= 7 and abs(z - old["split"][x]) > 1e-6 for y, z in new["split"].items())]
+        if near:
+            return f"{near[-1]} 액면분할의 비율이 바뀜. 사람이 확인해야 함"
+        mid, k = r[len(r) // 2], split_of(new, old)               # 액면분할이면 모든 날이 같은 비율로 바뀐다
         cut = k or 1.
         if abs(mid * cut - 1) > .005:
             if k is None:
                 return f"지난 가격이 모두 {mid:.4g}배가 됨. 분할 기록을 받지 못해 확인할 수 없음"
             return f"{cut:g}대 1 분할이 지난 가격에 반영되지 않음" if cut != 1 else f"지난 가격이 모두 {mid:.4g}배가 됨. 분할 기록이 없어 가격 단위 오류로 봄"
-        off = [x for x in both if abs(now[x] / was[x] / mid - 1) > .01]
+        off = [x for x in both if over(cur[x], was[x] * mid, .01)]
         if len(off) > 2:
             return f"지난 종가 {len(off)}일이 전에 받은 값과 다름"
-        big = [x for x in off if abs(now[x] / was[x] / mid - 1) > .05]
+        big = [x for x in off if over(cur[x], was[x] * mid, .05)]
         if big:
-            return f"지난 종가가 크게 바뀜 ({big[-1]}, {was[big[-1]] * mid:g} → {now[big[-1]]:g}). 사람이 확인해야 함"
+            return f"지난 종가가 크게 바뀜 ({big[-1]}, {was[big[-1]] * mid:g} → {cur[big[-1]]:g}). 사람이 확인해야 함"
+        for f, kind in (("o", "시가"), ("v", "거래량")):
+            gone = [x for i, x in enumerate(d) if x in was and lacks(new, f, i) and not lacks(old, f, old["d"].index(x))]
+            if gone:
+                return f"전에 받은 {kind}가 새 자료에 없음 ({gone[-1]}{' 등 ' + str(len(gone)) + '일' if len(gone) > 1 else ''}). 가격 기준이 달라졌거나 빠진 날이 많아 전의 값을 잇지 않음".replace("거래량가", "거래량이")
     elif new.get("born") and len(d) < keep:
         # 새 종목. 상장한 지 얼마 안 됐으면 짧아도 되지만, 오래된 종목의 자료가 짧으면 일부만 온 것이다
         a, n = max(new["born"], cal["from"]), 0
@@ -147,15 +243,20 @@ def why_not(new, old, due, ccy=None, keep=KEEP, cal=None):
             n += is_open(ccy, dt.date.fromisoformat(a) + dt.timedelta(days=i), cal)
         if len(d) < min(n, keep) * .9:
             return f"{new['born']}에 상장했는데 {len(d)}일치만 옴"
-    x = leap(d, c, old, *((.69, 1.31) if ccy == "KRW" else (.4, 2.5)))     # 국내는 하루 30%가 한도다
+    x = leap(d, c, old, *band)
     if x:
         return f"하루에 {x:.4g}배가 됨. 가격 단위 오류일 수 있어 다음 거래일까지 미룸"
     return None
 
 
 def halted(t, i):
-    """거래량 0 이고 가격이 전날 종가에서 움직이지 않았으면 거래 정지로 본다"""
-    return t["v"][i] == 0 and i > 0 and t["h"][i] == t["l"][i] == t["c"][i] == t["c"][i - 1]
+    """거래량 0 이고 시가 · 고가 · 저가 · 종가가 모두 전날 종가면 거래 정지로 추정한다. 시가가 비었거나 거래량을 받지 못한 날은 추정하지 않는다"""
+    return t["v"][i] == 0 and i > 0 and t["d"][i] not in (t.get("novol") or []) and t["o"][i] == t["h"][i] == t["l"][i] == t["c"][i] == t["c"][i - 1]
+
+
+def lacks(t, f, i):
+    """그날의 시가나 거래량을 받지 못했는가"""
+    return t["o"][i] is None if f == "o" else t["d"][i] in (t.get("novol") or [])
 
 
 def fx_bad(new, old, now):
@@ -163,6 +264,8 @@ def fx_bad(new, old, now):
     d, c = (new or {}).get("d"), (new or {}).get("c")
     if not isinstance(d, list) or not isinstance(c, list) or not d:
         return "환율을 받지 못함"
+    if bad_time(new.get("got"), now, "환율을 받은 시각"):
+        return bad_time(new.get("got"), now, "환율을 받은 시각")
     if len(d) != len(c) or len(d) < 100:
         return "환율 자료의 길이가 이상함"
     if bad_days(d):
@@ -182,8 +285,7 @@ def fx_bad(new, old, now):
             return "환율 자료가 줄어듦"
         was = dict(zip(old["d"], old["c"]))
         both = [x for x in zip(d, c) if x[0] in was]
-        off = [abs(x / was[k] - 1) for k, x in both]
-        if len(both) < len(was) * .8 or sum(x > .01 for x in off) > 2 or max(off) > .05:
+        if len(both) < len(was) * .8 or sum(over(x, was[k], .01) for k, x in both) > 2 or any(over(x, was[k], .05) for k, x in both):
             return "지난 환율이 전에 받은 값과 다름"
     x = leap(d, c, old, .95, 1.05)
     return f"환율이 하루에 {x:.4g}배가 됨. 다음 날까지 미룸" if x else None
@@ -195,41 +297,86 @@ def asked(src):
     return {**{k: "KRW" if re.fullmatch(r"\d{6}", k) else "USD" for k in src.get("failed") or []}, **got, **(src.get("want") or {})}
 
 
-def patch(new, old):
-    """보완했던 종가 때문에 저장해 둔 날이 새 자료에서 아직 비어 있으면 저장해 둔 봉을 그대로 잇는다"""
+def patch(new, old, at=None):
+    """새 자료에서 사라진 것 가운데 이어도 되는 것만 전 자료로 채운다. 채운 것은 fill 과 kept 에 남긴다"""
     new = {k: (list(x) if isinstance(x, list) else x) for k, x in new.items() if k != "live"}
-    if old and all(isinstance(new.get(k), list) for k in KEYS) and all(real_day(x) for x in new["d"]) and new["d"]:
-        for day in sorted(old.get("fill") or {}):
-            if new["d"][0] < day < new["d"][-1] and day not in new["d"] and day in old["d"] and len({len(new[k]) for k in KEYS}) == 1:
-                i, j = sum(x < day for x in new["d"]), old["d"].index(day)
-                for k in KEYS:
-                    new[k].insert(i, old[k][j])
-                new["fill"] = {**(new.get("fill") or {}), day: old["fill"][day]}
+    if not old or not all(isinstance(new.get(k), list) for k in KEYS) or not new["d"] or not all(real_day(x) for x in new["d"]) or len({len(new[k]) for k in KEYS}) != 1:
+        return new
+    k, was = split_of(new, old) or 1., {d: i for i, d in enumerate(old["d"])}
+    to = lambda f, x: x if x is None else round(x * k) if f == "v" else x if k == 1 else round(x / k, 4)
+    # 보완했던 종가 때문에 저장해 둔 날이 아직 비어 있으면 저장해 둔 봉을 그대로 잇는다
+    for day in sorted(old.get("fill") or {}):
+        if new["d"][0] < day < new["d"][-1] and day not in new["d"] and day in was:
+            i = sum(x < day for x in new["d"])
+            for f in KEYS:
+                new[f].insert(i, day if f == "d" else to(f, old[f][was[day]]))
+            new["fill"] = {**(new.get("fill") or {}), day: {**old["fill"][day], "px": to("c", old["fill"][day]["px"])}}
+    # 있던 시가나 거래량이 비어 오면, 같은 가격 기준인 것이 확인될 때만 전의 값을 남긴다. 빠진 날이 많으면 받지 않고 미룬다(why_not)
+    had, kept = {(x["d"], x["k"]): x for x in old.get("kept") or []}, []
+    for f in "ov":
+        gone = [i for i, d in enumerate(new["d"]) if d in was and lacks(new, f, i) and not lacks(old, f, was[d])]
+        same = lambda i: all(num(new[q][i]) and num(old[q][was[new["d"][i]]]) and not over(new[q][i], old[q][was[new["d"][i]]] / k, .001) for q in "hlc")
+        if len(gone) <= 3 and all(same(i) for i in gone):
+            for i in gone:
+                d = new["d"][i]
+                new[f][i] = to(f, old[f][was[d]])
+                kept.append({"d": d, "k": f, "px": new[f][i], **{q: had[d, f][q] for q in ("from", "at") if (d, f) in had}} if (d, f) in had else {"d": d, "k": f, "px": new[f][i], "from": old.get("got"), "at": at})
+                if f == "v":
+                    new["novol"] = [x for x in new["novol"] if x != d]
+    if kept:
+        new["kept"] = kept
     return new
 
 
+def events(old, new, first, k=1.):
+    """전에 받은 배당에 새 배당을 잇는다. 돌려주는 값: 이은 것, 같은 배당인지 알 수 없는 것, 안내할 글.
+    출처가 배당의 고유번호를 주지 않아 날짜와 금액으로만 견준다. 분명하지 않으면 지우지 않는다"""
+    out, ask, note, used = dict(new or {}), [], [], set()
+    for d, x in sorted((old or {}).items()):
+        x = round(x / k, 6)
+        if d < first or d in out and abs(out[d] - x) <= max(x, out[d]) * .005 + 1e-6:
+            continue
+        if new and d in new:
+            note.append(f"{d} 배당 금액 정정 {x:g} → {new[d]:g}")
+            continue
+        near = sorted((apart(d, e), e) for e in new or {} if e not in old and e not in used and apart(d, e) <= 7)
+        same = [e for n, e in near if n <= 3 and abs(new[e] - x) <= x * .005 + 1e-6]
+        if len(same) == 1:
+            used.add(same[0])
+            note.append(f"배당락일 정정 {d} → {same[0]}")
+            continue
+        out[d] = x
+        if near:
+            e = near[0][1]
+            ask.append({"d": d, "amt": x, "by": e, "to": new[e]})
+    return dict(sorted(out.items())), ask, note
+
+
 def merge(new, old, now):
-    """확인을 통과한 새 자료에 전 자료의 이력과 배당을 잇는다"""
-    halt = [d for i, d in enumerate(new["d"]) if halted(new, i)]
+    """확인을 통과한 새 자료에 전 자료의 이력과 배당을 잇는다. 돌려주는 값: 이은 자료, 이번에 바뀐 지난 값, 안내할 글"""
+    halt, note = [d for i, d in enumerate(new["d"]) if halted(new, i)], []
     if halt:
         new["halt"] = halt
     if not old:
-        return new
-    k, at = split_of(new, old["d"][-1]) or 1., now.isoformat(timespec="seconds")
-    # 배당과 분할. 새 자료에 없으면 전에 받은 것을 남긴다. 날짜가 며칠 옮겨진 것은 정정으로 본다
-    near = lambda d, m: any(abs((dt.date.fromisoformat(x) - dt.date.fromisoformat(d)).days) <= 7 for x in m)
-    for f, scale in (("div", 1 / k), ("split", 1)):
-        a, b = old.get(f), new.get(f)
-        if a:
-            left = {d: round(x * scale, 6) for d, x in a.items() if new["d"][0] <= d <= old["d"][-1] and not near(d, b or {})}
-            new[f] = dict(sorted({**left, **(b or {})}.items()))
-        elif b is None and a is not None:
-            new[f] = a
-    was, fix = {d: i for i, d in enumerate(old["d"])}, []
+        return new, [], note
+    k, at = split_of(new, old) or 1., now.isoformat(timespec="seconds")
+    if old.get("div"):
+        new["div"], ask, note = events(old["div"], new.get("div"), new["d"][0], k)
+        if ask:
+            new["divAsk"] = ask
+            note += [f"{x['d']} 배당 {x['amt']:g}과 {x['by']} 배당 {x['to']:g}이 같은 배당의 정정인지 알 수 없어 둘 다 남김" for x in ask]
+    elif new.get("div") is None:
+        new["div"] = old.get("div")
+    if old.get("split"):
+        b = new.get("split") or {}                    # 비율이 같고 며칠 안에서 날짜만 옮겨진 것은 같은 분할이다. 비율이 다르면 why_not 이 막는다
+        new["split"] = dict(sorted({**{d: x for d, x in old["split"].items() if d >= new["d"][0] and not any(apart(d, e) <= 7 for e in b)}, **b}.items()))
+    elif new.get("split") is None:
+        new["split"] = old.get("split")
+    was, fix, kept = {d: i for i, d in enumerate(old["d"])}, [], {(x["d"], x["k"]) for x in new.get("kept") or []}
     for i, d in enumerate(new["d"]):
         for f in "ohlcv" if d in was else "":
             a, b = old[f][was[d]], new[f][i]
-            if a is None or b is None:
+            if a is None or b is None or (d, f) in kept or f == "v" and (lacks(new, f, i) or lacks(old, f, was[d])):
                 continue
             a = a * k if f == "v" else a / k
             if abs(a - b) > (max(a, b) * .05 if f == "v" else max(.011, b * 1e-4)):
@@ -239,19 +386,52 @@ def merge(new, old, now):
     # 보완했던 종가를 정식 종가와 견준다
     done = [{"d": d, "px": x["px"], "at": x["at"], "final": round(new["c"][new["d"].index(d)] * k, 4), "seen": at}
             for d, x in (old.get("fill") or {}).items() if d in new["d"] and d not in (new.get("fill") or {})]
+    low, high = BAND[new["ccy"]]
+    for i in range(1, len(new["d"])):
+        r = new["c"][i] / new["c"][i - 1]
+        if new["d"][i] > old["d"][-1] and not low - EPS <= r <= high + EPS:
+            note.append(f"{new['d'][i]} 하루에 {r:.4g}배가 됨. 다음 거래일에도 그 가격이라 받음")
     if old.get("filled") or done:
         new["filled"] = [*(old.get("filled") or []), *done][-LOG:]
-    return new
+    return new, fix, note
 
 
 def core(t):
     return {k: x for k, x in t.items() if k not in ("got", "pxAt")}
 
 
-def is_done(ccy, meta, px, due):
-    mine, run = [r["data"] for r in px.values() if r["data"].get("ccy") == ccy], (meta.get("runs") or {}).get(ccy) or {}
+def waiting(px, ccy, due, cal=None):
+    """종가를 보완해 저장했고 아직 정식 종가와 견주지 못한 날 {종목: [날짜]}. 오래 지나도 오지 않은 날은 화면에 표시만 하고 더 받으러 가지 않는다"""
+    cal, day, n = cal or calendar(), dt.date.fromisoformat(due), 1
+    while n < WAIT and day.isoformat() > cal["from"]:
+        day -= dt.timedelta(days=1)
+        n += is_open(ccy, day, cal)
+    out = {k: sorted(d for d in t.get("fill") or {} if d >= day.isoformat()) for k, t in px.items() if t.get("ccy") == ccy}
+    return {k: d for k, d in sorted(out.items()) if d}
+
+
+def state(ccy, meta, px, due):
+    """DONE 정식 종가까지 확인을 마침 / CHECK 보완한 종가로 저장했고 정식 종가와 견주는 일이 남음 / COLLECT 갱신이 남음"""
+    mine, run = {k: r["data"] for k, r in px.items() if r["data"].get("ccy") == ccy}, (meta.get("runs") or {}).get(ccy) or {}
     fx = meta.get("fxRun") or {"ok": True}
-    return bool(mine) and all(t["d"][-1] >= due for t in mine) and run.get("ok") is True and run.get("day") == due and fx.get("ok") is True
+    if not mine or any(t["d"][-1] < due for t in mine.values()) or run.get("ok") is not True or run.get("day") != due or fx.get("ok") is not True:
+        return "COLLECT"
+    return "CHECK" if waiting(mine, ccy, due) else "DONE"
+
+
+def is_done(ccy, meta, px, due):
+    return state(ccy, meta, px, due) == "DONE"
+
+
+def after(ccy, meta, px, due):
+    """이 시각보다 뒤에 만들어진 수집 파일만 쓴다. 앞선 실행이 이미 보고 거부했거나 정식 종가가 없던 파일을 다시 읽지 않기 위해서다. 없으면 None"""
+    run, fx, t = (meta.get("runs") or {}).get(ccy) or {}, meta.get("fxRun") or {}, []
+    if fx.get("ok") is False:
+        t.append(fx.get("at"))
+    if run.get("due") == due and (run.get("why") and run.get("seen") or set(run.get("miss") or {}) - set(run.get("later") or []) or state(ccy, meta, px, due) == "CHECK"):
+        t.append(run.get("at"))
+    t = [x for x in map(when, t) if x]
+    return max(t).isoformat() if t else None
 
 
 def build(ccy, meta_doc, px, src, due, now, failed=None):
@@ -259,7 +439,7 @@ def build(ccy, meta_doc, px, src, due, now, failed=None):
     meta, at, cal = dict(meta_doc["data"]), now.isoformat(timespec="seconds"), calendar()
     before = (meta.get("runs") or {}).get(ccy) or {}
     mine = {k for k, r in px.items() if r["data"].get("ccy") == ccy}
-    out, miss, same, note, size = {}, {}, [], [], 0
+    out, miss, same, note, size, later, gaps = {}, {}, [], [], 0, [], {}
     if not failed:
         got = {k: t for k, t in src["tickers"].items() if t.get("ccy") == ccy}
         for k in sorted(mine | set(got) | {k for k, c in asked(src).items() if c == ccy}):
@@ -267,23 +447,39 @@ def build(ccy, meta_doc, px, src, due, now, failed=None):
             if k not in got:
                 miss[k] = "수집 실패" if old else "새 종목인데 수집 실패"
                 continue
-            new = patch({"got": src.get("generated"), **got[k]}, old)
-            bad = why_not(new, old, due, ccy, max(300, src.get("keep") or KEEP), cal)
+            new = patch({"got": src.get("generated"), **got[k]}, old, at)
+            seen = (before.get("gap") or {}).get(k) or {}          # 앞서 본 파일에서도 비어 있던 날. 그 뒤에 새로 받은 파일에서도 비어 있으면 받는다
+            skip = [d for d, x in seen.items() if when(x) and when(new.get("got")) and when(new["got"]) > when(x)]
+            bad = why_not(new, old, due, ccy, max(300, src.get("keep") or KEEP), cal, now, skip)
             if bad:
                 miss[k] = bad
+                if bad.startswith("거래일의 봉이 빠짐"):
+                    gaps[k] = {d: seen.get(d) or new["got"] for d in holes(new, old, ccy, cal)}
                 continue
-            new = merge(new, old, now)
+            gap = holes(new, None, ccy, cal)
+            if gap:
+                new["gap"] = gap
+            if len(new["d"]) < 220 and not new.get("born"):
+                new["short"] = len(new["d"])
+                if not old:
+                    note.append(f"{k} {len(new['d'])}일치만 왔고 상장일을 받지 못해 자료가 일부인지 확인하지 못함")
+            new, fix, more = merge(new, old, now)
             if old and core(new) == core(old):
                 same.append(k)                        # 앞선 실행이나 다른 기기가 이미 저장했다
                 continue
-            if old and (set(old.get("div") or {}) - set(got[k].get("div") or {})) & set(new.get("div") or {}):
-                note.append(f"{k} 배당 기록이 빠져 전에 받은 것을 남김")
-            for x in (new.get("fix") or [])[len((old or {}).get("fix") or []):]:
-                note.append(f"{k} {x['d']} {dict(zip('ohlcv', ('시가', '고가', '저가', '종가', '거래량')))[x['k']]} 정정 {x['was']:g} → {x['now']:g}")
             n = len(json.dumps(new, separators=(",", ":"), ensure_ascii=False).encode())
+            if n > min(DOC, BYTES):
+                miss[k] = f"자료가 {n // 1000}KB라 한 종목에 저장할 수 있는 {min(DOC, BYTES) // 1000}KB를 넘음. 다시 해도 같으니 사람이 확인해야 함"
+                continue
             if len(out) >= FILES or size + n > BYTES:
                 miss[k] = "한 번에 저장할 수 있는 양을 넘어 다음 차례로 미룸"
+                later.append(k)
                 continue
+            if old and (set(old.get("div") or {}) - set(got[k].get("div") or {})) & set(new.get("div") or {}):
+                note.append(f"{k} 배당 기록이 빠져 전에 받은 것을 남김")
+            note += [f"{k} {x}" for x in more]
+            note += [f"{k} {x['d']} {NAME[x['k']]} 칸이 비어 전에 받은 값을 남김" for x in new.get("kept") or [] if x["at"] == at]
+            note += [f"{k} {x['d']} {NAME[x['k']]} 정정 {x['was']:g} → {x['now']:g}" for x in fix[::-1]]
             size += n
             out[f"px/{k}"] = (new, px[k]["version"] if k in px else None)
         if not out and not same:
@@ -293,16 +489,29 @@ def build(ccy, meta_doc, px, src, due, now, failed=None):
         order = [k for k in src["tickers"] if k in px or f"px/{k}" in out]
         meta["order"] = order + [k for k in meta.get("order", []) if k not in order]
         bad, last = fx_bad(src.get("fx"), meta.get("fx"), now), meta.get("fxRun") or {}
+        moved = [] if bad else [{"d": d, "was": was, "now": c} for d, c in zip(src["fx"]["d"], src["fx"]["c"]) for was in [dict(zip(meta["fx"]["d"], meta["fx"]["c"])).get(d) if meta.get("fx") else None] if was and abs(c - was) > .011]
         if not bad:
             meta["fx"] = {"d": src["fx"]["d"], "c": src["fx"]["c"]}
-        meta["fxRun"] = {"ok": not bad, "at": at, "okAt": last.get("okAt") if bad else at, "day": meta["fx"]["d"][-1] if meta.get("fx") else None, **({"why": bad} if bad else {})}
+        meta["fxRun"] = {"ok": not bad, "at": at, "okAt": last.get("okAt") if bad else at, "got": last.get("got") if bad else src["fx"]["got"], "day": meta["fx"]["d"][-1] if meta.get("fx") else None, **({"why": bad} if bad else {}), **({"fix": moved[-LOG:]} if moved else {})}
         meta["generated"] = src["generated"]
     ok = not failed and not miss
     days = [t[0]["d"][-1] for t in out.values()] + [px[k]["data"]["d"][-1] for k in mine if f"px/{k}" not in out]
     run = {"ok": ok, "at": at, "okAt": at if ok else before.get("okAt"), "day": max(days) if days else None, "due": due, "miss": miss,
            "n": len(out), "same": len(same), "tries": (before.get("tries") or 0) + 1 if before.get("due") == due else 1}
     if note:
-        run["note"] = note[:20]
+        run["note"] = [*note[:19], f"그 밖에 {len(note) - 19}건"] if len(note) > 20 else note
+    if src:
+        run["seen"] = src.get("generated")            # 받은 파일을 실제로 보았다
+    if later:
+        run["later"] = later
+    if gaps:
+        run["gap"] = gaps
+    wait = waiting({**{k: r["data"] for k, r in px.items()}, **{p[3:]: t[0] for p, t in out.items()}}, ccy, due, cal)
+    if wait:
+        run["wait"] = wait
+    left = expiring(now, cal)
+    if left:
+        run["cal"] = left
     if failed:
         run["why"] = failed
     meta["runs"] = {**(meta.get("runs") or {}), ccy: run}
@@ -319,18 +528,37 @@ def gh(*a, raw=False):
     return r.stdout if raw else json.loads(r.stdout or b"null")
 
 
-def fresh(src, ccy, due):
-    """이 자료로 바로 갱신할 수 있는가. 마지막 날이 맞고, 받으려던 이 시장 종목이 다 있고, 모두 확정 대기 시간 뒤에 받은 것이어야 한다"""
-    want, ready = {k for k, c in asked(src).items() if c == ccy}, ready_at(ccy, dt.date.fromisoformat(due))
-    for k in want:
+def stale(src, ccy, due, now=None, floor=None):
+    """이 자료로 바로 갱신할 수 없는 이유. 쓸 수 있으면 None.
+    마지막 날이 맞고, 받으려던 이 시장 종목이 다 있고, 모두 확정 대기 시간 뒤에 받은 것이고, 환율도 옳아야 한다.
+    floor 는 앞선 실행이 자료를 본 시각이다. 그 전에 만들어진 파일은 이미 거부했거나 정식 종가가 없던 것이라 다시 읽지 않는다"""
+    now, want = now or clock(), {k for k, c in asked(src).items() if c == ccy}
+    made, floor, ready = when(src.get("generated")), when(floor), ready_at(ccy, dt.date.fromisoformat(due))
+    if bad_time(src.get("generated"), now, "파일을 만든 시각"):
+        return bad_time(src.get("generated"), now, "파일을 만든 시각")
+    if floor and made <= floor:
+        return "앞선 실행이 이미 본 자료"
+    if not want:
+        return "이 시장의 종목이 없음"
+    for k in sorted(want):
         t = src["tickers"].get(k)
-        got = when((t or {}).get("got") or src.get("generated"))
-        if not t or not t["d"] or t["d"][-1] < due or got is None or got < ready:
-            return False
-    return bool(want) and bool(src.get("fx"))
+        if not t or not t.get("d"):
+            return f"{k} 자료가 없음"
+        if not real_day(t["d"][-1]) or t["d"][-1] < due:
+            return f"{k} {due} 종가가 없음"
+        got = t.get("got") or src.get("generated")
+        if bad_time(got, now, "받은 시각"):
+            return f"{k} " + bad_time(got, now, "받은 시각")
+        if when(got) < ready:
+            return f"{k} 종가가 확정되기 전에 받은 자료"
+    return fx_bad(src.get("fx"), None, now)
 
 
-def collect(ccy, due, path, call=gh, sleep=time.sleep, tries=2, limit=480):
+def fresh(src, ccy, due, now=None, floor=None):
+    return stale(src, ccy, due, now, floor) is None
+
+
+def collect(ccy, due, path, call=gh, sleep=time.sleep, tries=2, limit=480, floor=None):
     """돌고 있는 수집이 있으면 그것을 기다린다. 없을 때만 새로 돌리고, 많아야 두 번이다"""
     base, note = f"repos/{REPO}/actions/workflows/{FLOW}", []
 
@@ -343,8 +571,10 @@ def collect(ccy, due, path, call=gh, sleep=time.sleep, tries=2, limit=480):
     def runs():
         return call(f"{base}/runs?branch={BRANCH}&per_page=10")["workflow_runs"]
 
-    if fresh(take(), ccy, due):
+    why = stale(take(), ccy, due, None, floor)
+    if not why:
         return "이미 모아 둔 자료를 씀"
+    note.append(f"모아 둔 자료는 쓰지 않음: {why}")
     for n in range(tries):
         seen = runs()
         busy = [r for r in seen if r["status"] != "completed"]
@@ -366,20 +596,21 @@ def collect(ccy, due, path, call=gh, sleep=time.sleep, tries=2, limit=480):
                 break
             if spent >= limit:
                 raise RuntimeError("수집이 제시간에 끝나지 않음")
-        if r["conclusion"] == "success" and fresh(take(), ccy, due):
+        why = stale(take(), ccy, due, None, floor) if r["conclusion"] == "success" else "수집 작업이 끝나지 못함"
+        if not why:
             return ", ".join(note)
-        note.append(f"결과 {r['conclusion']}")
+        note.append(f"결과 {r['conclusion']}, {why}")
         if n + 1 < tries:
             sleep(60)
     return ", ".join(note) + ". 일부 자료가 모자람"
 
 
-def from_git(ccy, due, path, run=subprocess.run):
+def from_git(ccy, due, path, run=subprocess.run, floor=None):
     """수집 작업을 돌릴 권한이 없을 때. 브랜치에 이미 새 자료가 올라와 있으면 그것을 쓴다"""
     if run(["git", "fetch", "-q", "--depth", "1", "origin", BRANCH], cwd=HERE, capture_output=True, timeout=90).returncode:
         return False
     r = run(["git", "show", f"FETCH_HEAD:{SRC}"], cwd=HERE, capture_output=True, timeout=30)
-    if r.returncode or not fresh(json.loads(r.stdout), ccy, due):
+    if r.returncode or not fresh(json.loads(r.stdout), ccy, due, None, floor):
         return False
     with open(path, "wb") as f:
         f.write(r.stdout)
@@ -397,6 +628,10 @@ def out_dir(path, ccy, here=HERE, P=os.path):
     return full if inside else P.join(here, "pullback", "private", "feed", "out-" + ccy)
 
 
+def note_path(ccy):
+    return os.path.join(HERE, "pullback", "private", "feed", f"after-{ccy}.json")
+
+
 def main(argv=None):
     p = argparse.ArgumentParser()
     p.add_argument("cmd", choices=["need", "collect", "build", "verify"])
@@ -404,20 +639,34 @@ def main(argv=None):
     for k in ("meta", "px", "file", "out", "failed"):
         p.add_argument("--" + k)
     a = p.parse_args(argv)
-    now = dt.datetime.now(dt.timezone.utc)
+    now = clock()
     due = due_day(a.ccy, now)
     if a.cmd == "collect":
+        # need 가 적어 둔 시각을 읽는다. 저장소에서 받은 파일을 함께 넘기면 그것을 쓴다
+        floor = None
+        if a.meta and a.px:
+            floor = after(a.ccy, docs(a.meta)["app"]["data"], docs(a.px), due)
+        elif os.path.exists(note_path(a.ccy)):
+            with open(note_path(a.ccy), encoding="utf-8") as f:
+                x = json.load(f)
+            floor = x["after"] if x["due"] == due and when(x["at"]) and now - when(x["at"]) < dt.timedelta(hours=2) else None
         try:
-            print(collect(a.ccy, due, a.file))
+            print(collect(a.ccy, due, a.file, floor=floor))
         except RuntimeError as e:
-            if not from_git(a.ccy, due, a.file):
+            if not from_git(a.ccy, due, a.file, floor=floor):
                 print(f"수집 실패: {e}")
                 return 1
             print(f"이미 모아 둔 자료를 씀. 수집 작업에는 접근하지 못함: {e}")
         return 0
     meta, px = docs(a.meta)["app"], docs(a.px)
     if a.cmd == "need":
-        print(f"{'DONE' if is_done(a.ccy, meta['data'], px, due) else 'COLLECT'} {a.ccy} 확정된 마지막 거래일 {due}")
+        st = state(a.ccy, meta["data"], px, due)
+        os.makedirs(os.path.dirname(note_path(a.ccy)), exist_ok=True)
+        with open(note_path(a.ccy), "w", encoding="utf-8") as f:
+            json.dump({"at": now.isoformat(), "due": due, "after": after(a.ccy, meta["data"], px, due)}, f)
+        print(f"{'DONE' if st == 'DONE' else 'COLLECT'} {a.ccy} 확정된 마지막 거래일 {due}{'. 보완한 종가로 저장돼 있어 정식 종가와 견줘야 함' if st == 'CHECK' else ''}")
+        if expiring(now):
+            print(f"시장 달력이 {expiring(now)['to']}에 끝남. {expiring(now)['left']}일 남음. data/closed-days.json 을 늘려야 함")
         return 0
     a.out = out_dir(a.out, a.ccy)
     if a.cmd == "build":

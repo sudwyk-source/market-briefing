@@ -26,9 +26,10 @@ def days(ccy, n, end):
     return o
 def bars(ccy, end, n=120, k=1.):
     d = days(ccy, n, end); base = [100 + (dt.date.fromisoformat(x).toordinal() % 17) for x in d]
-    return {"ccy": ccy, "name": "x", "d": d, "o": [b * k for b in base], "h": [b * k * 1.01 for b in base], "l": [b * k * .99 for b in base], "c": [b * k for b in base], "v": [9] * n, "div": {}, "split": {}, "got": GOT}
-fx = lambda end: {"d": days("USD", 120, end), "c": [1300.] * 120}
+    return {"ccy": ccy, "name": "x", "d": d, "o": [b * k for b in base], "h": [b * k * 1.01 for b in base], "l": [b * k * .99 for b in base], "c": [b * k for b in base], "v": [9] * n, "div": {}, "split": {}, "fill": {}, "novol": [], "pxAt": None, "got": GOT}
+fx = lambda end: {"d": days("USD", 120, end), "c": [1300.] * 120, "got": GOT}
 NOW, D0, D1 = at("2026-12-23T16:41:00+09:00"), "2026-12-22", "2026-12-23"
+F.clock = lambda: NOW
 px = {k: {"id": k, "version": 3, "data": bars(c, D0)} for k, c in (("A", "KRW"), ("B", "KRW"), ("U", "USD"))}
 meta = {"id": "app", "version": 7, "data": {"generated": "옛날", "order": ["U", "A", "B"], "fx": fx(D0), "runs": {"KRW": {"ok": True, "okAt": "어제", "day": D0}, "USD": {"ok": True, "day": D0}}}}
 src = lambda **x: {"generated": GOT, "failed": [], "fx": fx(D0), "tickers": {"U": bars("USD", D0), "A": bars("KRW", D1), "B": bars("KRW", D1), **x}}
@@ -54,7 +55,7 @@ b = bars("KRW", D1, k=.02); b["split"] = {D1: 50.}; o, r = go(src(B=b)); assert 
 b = bars("KRW", D1); b["div"] = None; b["live"] = {"d": "2026-12-24"}; px["B"]["data"]["div"] = {"2026-09-29": 1}
 o, r = go(src(B=b)); assert o["px/B"][0]["div"] == {"2026-09-29": 1} and "live" not in o["px/B"][0]
 # 환율만 받지 못하면 종목은 갱신하고, 환율의 실패를 따로 적는다. 다음 확인에서 다시 받게 한다
-s = src(); s["fx"] = None; o, r = go(s); q = o["meta/app"][0]; assert q["fx"] == fx(D0) and r["ok"] and "px/A" in o and q["fxRun"]["ok"] is False and q["fxRun"]["why"] and q["fxRun"]["day"] == D0
+s = src(); s["fx"] = None; o, r = go(s); q = o["meta/app"][0]; assert q["fx"] == meta["data"]["fx"] and r["ok"] and "px/A" in o and q["fxRun"]["ok"] is False and q["fxRun"]["why"] and q["fxRun"]["day"] == D0
 assert not F.is_done("KRW", q, {k: {"data": o["px/" + k][0]} for k in "AB"}, D1)
 # 모두 실패하면 시세와 갱신 시각을 건드리지 않는다
 for o, r in (go(None, failed="접속 실패"), go(src(A=bars("KRW", D0), B=bars("KRW", D0)))):

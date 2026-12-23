@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ZONE = {"USD": "America/New_York", "KRW": "Asia/Seoul"}
+WARN = 60                                # 달력이 끝나기 며칠 전부터 알릴 것인가
 SLACK = dt.timedelta(minutes=10)          # 정규장 마지막 가격의 기록 시각이 마감 시각보다 이만큼까지 늦을 수 있다
 
 
@@ -49,3 +50,10 @@ def at_close(ccy, day, at, cal=None):
     """at 에 기록된 가격이 그날의 마감 가격인가. True 맞음 / False 마감 전이거나 한참 뒤 / None 마감 시각이나 기록 시각을 모름"""
     h = hours(ccy, day, cal)
     return None if h is None or at is None else h[1] <= at <= h[1] + SLACK
+
+
+def expiring(now, cal=None):
+    """달력이 끝나기 60일 전부터 {끝나는 날, 남은 날수}. 아직 멀었으면 None"""
+    cal = cal or calendar()
+    left = (dt.date.fromisoformat(cal["to"]) - now.astimezone(dt.timezone.utc).date()).days
+    return {"to": cal["to"], "left": left} if left <= WARN else None
