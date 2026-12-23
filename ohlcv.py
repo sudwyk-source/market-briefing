@@ -87,9 +87,9 @@ def r2(x):
     return round(float(x), 2 if abs(float(x)) >= 1 else 4)
 
 
-def ohlcv_yahoo(sym):
+def _yahoo_rows(sym, rng):
     url = ("https://query1.finance.yahoo.com/v8/finance/chart/"
-           f"{sym}?range=2y&interval=1d")
+           f"{sym}?range={rng}&interval=1d")
     r = get(url)
     if r.status_code != 200:
         raise RuntimeError(f"HTTP {r.status_code}")
@@ -103,8 +103,23 @@ def ohlcv_yahoo(sym):
             continue                      # 거래 정지일 등 빈 칸은 버린다
         d = dt.datetime.fromtimestamp(t, dt.timezone.utc).strftime("%Y-%m-%d")
         rows.append((d, r2(h), r2(l), r2(c), int(v or 0)))
+    return rows
+
+
+def ohlcv_yahoo(sym):
+    """긴 구간은 최근 하루치가 몇 시간씩 늦게 붙는 일이 있다.
+    짧은 구간을 한 번 더 받아 뒤쪽을 덮어쓴다."""
+    rows = _yahoo_rows(sym, "2y")
     if len(rows) < 15:
         raise RuntimeError(f"too few rows: {len(rows)}")
+    try:
+        recent = _yahoo_rows(sym, "1mo")
+    except Exception:
+        recent = []
+    if recent:
+        by_date = {r[0]: r for r in rows}
+        by_date.update({r[0]: r for r in recent})
+        rows = [by_date[d] for d in sorted(by_date)]
     return rows
 
 
