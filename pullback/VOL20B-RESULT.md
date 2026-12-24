@@ -13,7 +13,7 @@
 | 공식 값 대비 정확도 | 미상 | 거래소 공식 값이 0건이다 |
 | 오류율 | 미상 | 위와 같다 |
 
-공식 값을 받으면 같은 명령이 아래 두 줄을 채운다. 받는 방법은 [KRX-DOWNLOAD.md](KRX-DOWNLOAD.md) 에 있다.
+공식 값을 받으면 `node pullback/krx_official_report.js` 가 아래 두 줄을 채운다. 정확도는 공식 값을 보기 전의 자동 결정으로 센다(18차). 그 결정 511건은 `VOL20B-AUTO.json` 에 고정했다. 받는 방법은 [KRX-DOWNLOAD.md](KRX-DOWNLOAD.md) 에 있다.
 
 ## 고친 규칙은 뜻대로 움직였는가
 
