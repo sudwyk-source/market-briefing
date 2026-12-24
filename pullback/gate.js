@@ -71,10 +71,10 @@ function context(root) {
 }
 const num = v => typeof v === 'number' && isFinite(v);
 // 자료를 받은 때. 마지막 거래일의 마감 뒤(확정을 기다리는 시간까지 지난 뒤)이고 지금보다 앞이어야 한다. 날짜만 보면 마감 전에 받은 것도 지나간다
-// 국내 거래량 대조(KRXODD)는 애프터마켓의 거래가 더해지므로 마지막 거래일의 자정이 지난 뒤에 받은 것이어야 한다
+// 다른 파일의 때가 지금보다 뒤인지는 latest 가 모두 본다. 국내 거래량 대조(KRXODD)는 애프터마켓의 거래가 더해지므로 마지막 거래일의 자정이 지난 뒤에 받은 것이어야 한다
 function fresh(root, X, now) {
   const t = when(X.index.generated), g = `자료를 받은 때(${String(X.index.generated).slice(0, 40)})`, c = X.shut.USD > X.shut.KRW ? 'USD' : 'KRW'; if (!(t > 0)) return `${g}가 시간대까지 적은 바른 시각이 아님`; if (t > now) return `${g}가 지금보다 뒤임`; if (t < X.shut[c]) return `${g}가 마지막 거래일(${X.last[c]})의 종가가 확정되는 때(${new Date(X.shut[c]).toISOString()})보다 앞임`;
-  for (const k of ['KRXODD', 'KRXSOURCE', 'KRXTHIRD']) { const v = json(root, `${H}/${k}.json`).at, q = when(v); if (!(q > 0)) return `${k} 를 받은 때가 바른 시각이 아님 (${String(v).slice(0, 40)})`; if (q > now) return `${k} 를 받은 때가 지금보다 뒤임 (${v})`; if (k === 'KRXODD' && q < X.night) return `국내 거래량 대조가 마지막 거래일(${X.last.KRW})이 끝나기 전의 것임 (${v})`; } return null;
+  for (const k of ['KRXODD', 'KRXSOURCE', 'KRXTHIRD']) { const v = json(root, `${H}/${k}.json`).at, q = when(v); if (!(q > 0)) return `${k} 를 받은 때가 바른 시각이 아님 (${String(v).slice(0, 40)})`; if (k === 'KRXODD' && q < X.night) return `국내 거래량 대조가 마지막 거래일(${X.last.KRW})이 끝나기 전의 것임 (${v})`; } return null;
 }
 // 쓰는 자료를 받은 때 가운데 가장 늦은 것. 읽은 파일마다 맨 위 칸의 generated, at, done 을 모두 본다. { at } 또는 { why }
 function latest(root, files, now) {
