@@ -524,6 +524,13 @@ def t42():
         z, r, _ = one(two(bars(D1), lambda x: x.__setitem__(D1, v)), bars(D0)); assert z["chk"]["day"] == prev and z["chk"]["none"] == [D1] and any("아직 없어" in x for x in r["note"]), v
     z = one(two(bars(D1, k=2.), split={prev: 2.}), None)[0]; assert z["chk"]["n"] == 2                                      # 분할 앞의 가격은 기준이 달라 견주지 않는다
     z = one(two(bars(D1), lambda x: [v.__setitem__(4, 9 * 4) for v in x.values()]), bars(D0))[0]; assert len(z["chk"]["off"]) == F.LOG and z["chk"]["more"] == 120 - F.LOG
+    # 장중에 모아 오늘 봉을 버려도 보관 기간만큼 남는다. 하루 모자라면 「거래일이 줄어듦」으로 거부된다
+    kp, O.KEEP = O.KEEP, 20
+    try:
+        p = collect("2026-12-23", "2026-12-23T11:50:00+09:00", "2026-12-23T11:50:00+09:00", KR, "005930.KS", "KRW", 100); assert len(p["d"]) == 20 and p["d"][-1] == "2026-12-22" and p["live"]["d"] == "2026-12-23"
+        p = collect("2026-12-23", "2026-12-23T15:30:10+09:00", "2026-12-23T16:35:00+09:00", KR, "005930.KS", "KRW", 100); assert len(p["d"]) == 20 and p["d"][-1] == "2026-12-23" and "live" not in p
+    finally:
+        O.KEEP = kp
     # 수집: 두 번 해 보고 안 되면 까닭만 남긴다. 미국 종목은 부르지 않는다
     keep, n = (O.get, O.time), []; O.time = types.SimpleNamespace(sleep=lambda s: None, time=lambda: NOW.timestamp())
     try:

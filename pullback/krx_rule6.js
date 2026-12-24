@@ -24,7 +24,7 @@ function volume(x) {
   const no = fit.filter(t => !(t.k === 'exact' || (t.k === 'cut' && t.cut))); if (no.length) return wait(`제3출처가 확인하지 못함 (${no.map(t => t.name + ' ' + t.k).join(', ')})`);
   return fix(fit.every(t => t.k === 'exact') ? 'exact' : 'cut', `${fit.map(t => t.name).join(', ')} 로 네이버를 확인`);
 }
-// 빠진 날의 가격. 네이버와 다음의 네 가격이 0.05% 안에서 같아야 하고, 앞뒤 거래일에서 원본 · 네이버 · 다음의 네 가격이 똑같아야 한다. near 는 [[날짜, 원본, 네이버, 다음]]
+// 빠진 날의 가격. 네이버와 다음의 네 가격이 0.05% 안에서 같아야 하고, 앞뒤 거래일에서 원본 · 네이버 · 다음의 네 가격이 똑같아야 한다. 종가가 틀린 것으로 이미 찾은 날은 견주는 날에서 뺀다(판 5 와 같음). near 는 [[날짜, 원본, 네이버, 다음]]
 function price(d, naver, daum, near) {
   const close = (a, b, e) => a && b && a.slice(0, 4).every((v, i) => v > 0 && b[i] > 0 && Math.abs(v / b[i] - 1) <= e), wait = why => ({ state: 'pending', use: null, why }); if (!naver || !daum) return wait('받지 못한 출처가 있음'); if (!close(naver, daum, 5e-4)) return wait('두 출처의 가격이 다름');
   if (!near.some(x => x[0] < d) || !near.some(x => x[0] > d) || !near.every(x => close(x[1], x[2], 1e-12) && close(x[1], x[3], 1e-12))) return wait('가격 조정 기준이 같은지 확인하지 못함'); return { state: 'fix', use: naver.slice(0, 4), why: '두 출처가 같음' };
@@ -35,6 +35,6 @@ if (require.main === module) {
   for (const id of Object.keys(T)) {
     const f = J(id), at = d => f.d.indexOf(d), third = d => Object.entries(T[id]).flatMap(([day, q]) => Object.entries(q.third).filter(([n, o]) => o.vs && n !== 'yahoo').map(([name, o]) => ({ name, v: d === day ? o.that?.[0] : o.raw?.[d] ?? null, vs: o.vs.naver }))), apart = new Set(Q.apart[id].days.map(x => x[0]));
     const l = Q.vol[id].mine.filter(m => m[0] > AFTER).map(([d, orig, naver, daum]) => [d, volume({ orig, naver, daum: apart.has(d) ? null : daum, third: third(d) })]), n = l.reduce((o, [, r]) => (o[r.grade || r.state] = (o[r.grade || r.state] || 0) + 1, o), {}); console.log(id, '틀린 거래량', l.length, JSON.stringify(n)); for (const [d, r] of l) if (r.grade !== 'two') console.log('  ', d, JSON.stringify(r));
-    for (const [d, x] of Object.entries(Q.lost?.[id] || {})) if (d > AFTER) { const near = Object.entries(x.near).map(([k, n]) => [k, ['o', 'h', 'l', 'c'].map(c => f[c][at(k)]), n.naver, n.daum]); console.log('   빠진 날', d, '가격', JSON.stringify(price(d, x.naver, x.daum, near)), '거래량', JSON.stringify(volume({ orig: 0, naver: x.naver?.[4], daum: x.daum?.[4], third: third(d) }))); }
+    for (const [d, x] of Object.entries(Q.lost?.[id] || {})) if (d > AFTER) { const near = Object.entries(x.near).filter(([k]) => !Q.days[id][k]).map(([k, n]) => [k, ['o', 'h', 'l', 'c'].map(c => f[c][at(k)]), n.naver, n.daum]); console.log('   빠진 날', d, '가격', JSON.stringify(price(d, x.naver, x.daum, near)), '거래량', JSON.stringify(volume({ orig: 0, naver: x.naver?.[4], daum: x.daum?.[4], third: third(d) }))); }
   }
 }

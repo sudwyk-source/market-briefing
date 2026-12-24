@@ -247,7 +247,7 @@ def fetch(sym):
         try:
             rows, more = fn(sym)
             if rows:
-                return rows[-KEEP:], more, fn.__name__
+                return rows[-KEEP - 1:], more, fn.__name__      # 아직 끝나지 않은 오늘 봉을 버려도 400일이 남게 하나 더 준다
         except Exception as e:
             last = e
     raise RuntimeError(f"{sym}: {type(last).__name__} {str(last)[:80]}")
@@ -260,7 +260,8 @@ def main():
     for sym, doc_id, name, ccy, sector in watchlist():
         try:
             got, more, src = fetch(sym)
-            rows, now = drop_partial(got, ccy, more["at"]), utc(time.time())
+            done, now = drop_partial(got, ccy, more["at"]), utc(time.time())
+            rows = done[-KEEP:]
             cut = lambda m: None if m is None else {d: a for d, a in m.items() if rows[0][0] <= d <= rows[-1][0]}
             out["tickers"][doc_id] = {
                 "sym": sym, "name": name, "ccy": ccy, "sector": sector,
@@ -276,7 +277,7 @@ def main():
                 "fill": cut(more["fill"]), "novol": [d for d in more["novol"] if rows[0][0] <= d <= rows[-1][0]],
                 "got": now, "pxAt": utc(more["at"]), "born": more["born"], **second(sym, ccy, rows),
             }
-            if len(rows) < len(got):            # 장이 열려 있어 버린 봉. 확정 종가와 섞지 않는다
+            if len(done) < len(got):            # 장이 열려 있어 버린 봉. 확정 종가와 섞지 않는다
                 out["tickers"][doc_id]["live"] = {"d": got[-1][0], "px": got[-1][3], "at": more["at"]}
             print(f"ok   {doc_id:8s} {len(rows):4d}d  {rows[-1][0]}  {ccy}  {sector}  {src}")
         except Exception as e:
