@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """네이버의 일봉 종가가 정규장 종가인지 애프터마켓의 마지막 가격인지 보려고, 같은 시각에 네이버의 두 창구와 다음의 값을 나란히 적는다.
 
-결과는 data/history/KRXPROBE.json 에 시각마다 덧붙인다. 다른 자료는 고치지 않는다. 애프터마켓(16시~20시) 중과 끝난 뒤에 한 번씩 돌린다
+결과는 data/history/KRXPROBE.json 에 시각마다 덧붙인다. 다른 자료는 고치지 않는다. 애프터마켓(16시~20시) 중과 끝난 뒤에 한 번씩 돌린다. 2026-12-24 17:07 에 앞의 것을, 20:10 이 지나 뒤의 것을 받았다
 """
 import datetime as dt, json, os, sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
