@@ -2,7 +2,7 @@
 """거래량이 틀렸는데 네이버와 다음이 서로 다른 날(ODD.json 의 volBad)을 제3의 출처에서 받아 본다.
 
 결과는 data/history/KRXTHIRD.json 에만 적는다. 아무것도 고치지 않는다. 신호나 성과는 계산하지 않는다
-같은 집계 기준인지 보려고 그날 앞뒤 60거래일의 거래량을 원본 · 네이버 · 다음과 견준다. 로그인이나 키가 필요한 곳은 우회하지 않고 받지 못했다고 적는다
+같은 집계 기준인지 보려고 받을 수 있는 기간(앞 120거래일부터 마지막 날까지)의 거래량을 원본 · 네이버 · 다음과 견준다. 로그인이나 키가 필요한 곳은 우회하지 않고 받지 못했다고 적는다
 """
 import datetime as dt, json, os, re, sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -11,7 +11,7 @@ import requests  # noqa: E402
 import krx_source as S  # noqa: E402
 from krx_check import naver  # noqa: E402
 
-DIR, SIDE = os.path.join(ROOT, "data", "history"), 60
+DIR, SIDE = os.path.join(ROOT, "data", "history"), 120
 J = lambda *p: json.load(open(os.path.join(DIR, *p), encoding="utf-8"))
 num = lambda x: float(re.sub(r"[^\d.]", "", str(x)) or 0)
 
@@ -50,6 +50,14 @@ def yahoo(code, a, b):
     return {d: [v[4], v[3]] for d, v in S.yahoo(code).items()}
 
 
+def same(g, q, days):
+    """거래량이 얼마나 같은가. exact 똑같은 날, tens 1의 자리만 버리면 같은 날, off 그 밖의 날(앞 10개), max 가장 큰 차이(%)"""
+    l = [(x, g[x][0], q[x]) for x in days if q.get(x)]
+    tens = lambda a, b: a != b and int(a) // 10 == int(b) // 10
+    off = [[x, a, b] for x, a, b in l if a != b and not tens(a, b)]
+    return {"n": len(l), "exact": sum(a == b for _, a, b in l), "tens": sum(tens(a, b) for _, a, b in l), "offN": len(off), "off": off[:10], "less": sum(b < a for _, a, b in l), "max": round(max((abs(b / a - 1) for _, a, b in l if a), default=0) * 100, 4)}
+
+
 def main():
     out = {"at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), "cols": ["v", "c"], "tickers": {}, "past": []}
     old = os.path.join(DIR, "KRXTHIRD.json")
@@ -61,7 +69,7 @@ def main():
             d = row["d"]
             t = J(code + ".json")
             i = t["d"].index(d)
-            days = t["d"][max(0, i - SIDE):i + SIDE + 1]
+            days = t["d"][max(0, i - SIDE):]
             a, b, mine = days[0], days[-1], dict(zip(t["d"], t["v"]))
             S.A, S.TO = a, b
             N, D, off = naver(code, a, b), {}, None
@@ -74,8 +82,8 @@ def main():
                 try:
                     g = f(code, a, b)
                     both = [x for x in days if x in g and x != d]
-                    near = lambda q: sum(bool(q(x)) and abs(g[x][0] / q(x) - 1) <= .001 for x in both)
-                    o["third"][f.__name__] = {"note": f.__doc__, "that": g.get(d), "both": len(both), "original": near(lambda x: mine[x]), "naver": near(lambda x: x in N and N[x][4]), "daum": near(lambda x: x in D and D[x][4]), "days": {x: g[x] for x in both if abs(days.index(x) - days.index(d)) <= 5}}
+                    ref = {"original": mine, "naver": {x: v[4] for x, v in N.items()}, "daum": {x: v[4] for x, v in D.items()}}
+                    o["third"][f.__name__] = {"note": f.__doc__, "that": g.get(d), "both": len(both), "span": [both[0], both[-1]] if both else None, "vs": {n: same(g, q, both) for n, q in ref.items()}, "days": {x: g[x] for x in both if abs(days.index(x) - days.index(d)) <= 5}}
                 except Exception as e:
                     o["third"][f.__name__] = {"note": f.__doc__, "err": f"{type(e).__name__} {str(e)[:260]}"}
                 print(code, d, f.__name__, json.dumps(o["third"][f.__name__], ensure_ascii=False)[:700])

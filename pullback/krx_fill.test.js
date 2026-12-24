@@ -84,7 +84,9 @@ test('판 3. 범위를 벗어난 종가는 옆날을 채울 때의 기준이 되
 });
 test('거래량의 검토가 끝나지 않은 봉이 하나라도 있으면 승인이 있어도 확인 기간을 시작하지 않는다', () => {
   const L = require('./load.js'), t = fs.mkdtempSync(path.join(require('os').tmpdir(), 'odd-')), a = path.join(t, 'FULL.json'), b = path.join(t, 'ODD.json'), put = (o, q) => { fs.writeFileSync(a, JSON.stringify({ rule: F.ruleHash(), approved: true, ...o })); fs.writeFileSync(b, JSON.stringify(q)); return L.confirmGap(a, b); };
-  assert.match(put({}, { pending: [['x', OD, '보류']] }), /검토가 끝나지 않은/); assert.match(put({ volumeReview: true }, { pending: [['x', OD, '보류']] }), /검토가 끝나지 않은/); assert.match(put({}, {}), /검토가 끝나지 않은/); assert.strictEqual(put({}, { pending: [] }), null); assert.match(put({ approved: false }, { pending: [] }), /승인/);
+  assert.match(put({}, { pending: [['x', OD, '보류']] }), /검토가 끝나지 않은/); assert.match(put({ volumeReview: true }, { pending: [['x', OD, '보류']] }), /검토가 끝나지 않은/); assert.match(put({}, {}), /검토가 끝나지 않은/); assert.strictEqual(put({}, { pending: [], unsure: [] }), null);
+  // 원본을 그대로 쓰기로 했어도 불확실한 봉을 최종 검증에 쓰는 승인은 따로 받는다
+  const u = { pending: [], unsure: [['x', OD]] }; assert.match(put({}, u), /불확실한 봉 1개/); assert.match(put({ volumeReview: 'true' }, u), /불확실한 봉 1개/); assert.strictEqual(put({ volumeReview: true }, u), null); assert.match(put({ volumeReview: true, approved: false }, u), /승인/); assert.match(put({ volumeReview: true }, { pending: [] }), /검토가 끝나지 않은/); assert.match(L.confirmGap(path.join(t, 'none'), b), /./); assert.match(put({ approved: false }, { pending: [] }), /승인/);
 });
 test('불확실한 거래량의 검토는 적힌 봉에만, 원본과 네이버의 거래량이 같을 때만 통한다', () => {
   const r = { kept: { x: [OD] } }, row = (o = {}) => ({ id: 'x', d: OD, was: [1, 1, 1, 1, 70], naver: [1, 1, 1, 1, 70], daum: [1, 1, 1, 1, 67], vol: { state: 'unsure' }, ...o }), left = (l, v = []) => F.pending(l, v, r).map(x => x[2]);
