@@ -23,11 +23,11 @@ test('앞 단계 없이 뒤의 승인만 있거나 승인의 모양이 틀리면
 });
 test('F01. 필요한 파일이 하나라도 없으면 막는다', () => {
   for (const p of [...G.FIXED, H + 'U.json', H + 'K1.json', ...K.map(G.fullOf)]) { const r = make().all(); assert.strictEqual(r.at().why, null); r.drop(p); assert(r.at().why, p); assert(r.begin().why, p); }
-  const r = make().all(); r.drop(G.ODD); stops(r, 'none', /ODD\.json/); const f = make().all(); f.drop(G.FULL); stops(f, 'volume', /FULL\.json/); const j = make().all(); j.put(G.ODD, '{'); stops(j, 'review', /읽지 못/); const k = make().all(); k.put(G.FULL, '{'); stops(k, 'volume', /읽지 못/);
+  const r = make().all(); r.drop(G.ODD); stops(r, 'none', /ODD\.json/); const u = make().all(); u.drop(H + 'U.json'); stops(u, 'none', /종목 자료가 없음/); const w = make().all(); w.drop(G.fullOf('K1')); stops(w, 'none', /전체 기간의 국내 보완본이 없음/); const f = make().all(); f.drop(G.FULL); stops(f, 'volume', /FULL\.json/); const j = make().all(); j.put(G.ODD, '{'); stops(j, 'review', /읽지 못/); const k = make().all(); k.put(G.FULL, '{'); stops(k, 'volume', /읽지 못/);
 });
 test('F02. 거래량 결정의 모양이 틀리거나 앞뒤가 맞지 않으면 막는다', () => {
   const w = x => G.oddWrong(odd(x), K, JSON.parse(JSON.stringify(odd(x)))); assert.strictEqual(w({}), null);
-  for (const [x, re] of [[{ pending: '' }, /pending 가 배열/], [{ pending: undefined }, /pending 가 배열/], [{ pending: null }, /배열/], [{ pending: { length: 0 } }, /배열/], [{ unsure: '' }, /unsure 가 배열/], [{ pending: [['K1', '2025-01-02']] }, /항목/], [{ pending: [['없음', '2025-01-02', 'x']] }, /항목/], [{ pending: [['K1', '어제', 'x']] }, /항목/],
+  for (const [x, re] of [[{ pending: '' }, /pending 가 배열/], [{ pending: undefined }, /pending 가 배열/], [{ pending: null }, /배열/], [{ pending: { length: 0 } }, /배열/], [{ unsure: '' }, /unsure 가 배열/], [{ pending: [['K1', '2025-01-02']] }, /항목/], [{ unsure: [{ 0: 'K1', 1: '2025-01-02' }] }, /항목/], [{ pending: [['없음', '2025-01-02', 'x']] }, /항목/], [{ pending: [['K1', '어제', 'x']] }, /항목/],
     [{ unsure: [['K1', '2025-01-02'], ['K1', '2025-01-02']] }, /두 번/], [{ volBad: { K1: [{ d: '2025-06-10', now: null }], K2: [] } }, /pending 에 없음/], [{ unsure: [] }, /unsure 에 없음/], [{ review: { kept: {} } }, /검토하지 않은/], [{ volBad: { K1: [] } }, /빠진 종목/], [{ rows: { K1: [] } }, /빠진 종목/], [{ rows: undefined }, /빠진 종목/]]) assert.match(w(x) || '', re, JSON.stringify(x));
   for (const x of [null, [], 'x', 3]) assert(G.oddWrong(x, K, x)); assert.match(G.oddWrong(odd(), K, odd({ pending: [['K1', '2025-01-02', '값이 달라짐']] })), /다시 만든 것과 다름/);                 // 저장된 목록을 비워 놓아도 원천에서 다시 만들어 견준다
   const r = make({ odd: odd({ volBad: { K1: [{ d: '2025-06-10', now: null }], K2: [] }, pending: [['K1', '2025-06-10', '정하지 못함']] }) }); stops(r, 'review', /정하지 못한 봉이 1개/); r.seal(); r.ok(r.get(G.FULL).seal); stops(r, 'review', /정하지 못한 봉이 1개/);      // 승인이 다 있어도 막는다
@@ -35,6 +35,8 @@ test('F02. 거래량 결정의 모양이 틀리거나 앞뒤가 맞지 않으면
 test('F03. 국내 보완본이 없거나 설계 기간까지만 있으면 원본으로 돌아가지 않고 멈춘다. 빠진 날의 기록은 지우지 않는다', () => {
   const r = make().all(), bad = (x, re) => { r.put(G.fullOf('K1'), bars('K1', 'KRW', { ...BIG, ...x })); assert(r.at().why); if (re) assert.throws(() => G.full('K1', r.root), re); }; assert.strictEqual(G.full('U', r.root).ccy, 'USD'); assert.deepStrictEqual(G.full('K1', r.root).left.halt, ['2018-04-30']);
   bad({ d: ['2016-01-04', '2022-12-29'], c: [1, 2] }, /기간이 원본과/); bad({ d: ['2016-01-04', '2022-12-29', '2026-12-21'] }, /기간이 원본과/); bad({ d: ['2017-01-04', '2022-12-29', '2026-12-22'] }, /기간이 원본과/); bad({ id: 'K2' }, /기간이 원본과/); bad({ miss: undefined }, /빠진 날의 기록/); bad({ left: undefined }); bad({ left: { halt: [], unknown: ['2025-01-07'] } }); bad({ miss: ['2025-01-07'] });
+  const m = (x, re) => { const q = make(); q.put(G.fullOf('K1'), bars('K1', 'KRW', { ...BIG, ...x })); assert.match(G.measure(q.root, q.o).why || '', re, JSON.stringify(x)); };      // 처음 고정할 때도 같은 까닭으로 막는다
+  for (const d of [['2016-01-04', '2022-12-28', '2022-12-29'], ['2016-01-04', '2022-12-29', '2026-12-21'], ['2017-01-04', '2022-12-29', '2026-12-22']]) m({ d }, /기간이 원본과 다름/); m({ miss: undefined }, /기록이 없음/); m({ left: { halt: [] } }, /기록이 없음/); m({ miss: ['2025-01-07'] }, /까닭을 모르는 빈 날/); m({ left: { halt: [], unknown: ['2025-01-07'] } }, /까닭을 모르는 빈 날/);
   assert.deepStrictEqual(G.full('K1', r.root).miss, ['2025-01-07']); r.drop(G.fullOf('K1')); assert.throws(() => G.full('K1', r.root), /보완본이 없습니다/);
 });
 test('F04. 고정한 뒤에 자료, 코드, 규칙, 달력, 환율, 실행 프로그램이 바뀌면 앞의 승인을 쓰지 않는다', () => {
