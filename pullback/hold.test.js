@@ -327,4 +327,13 @@ test('14차 R07. 한 배당의 앞뒤 기록은 한쪽만 지급된 것으로도
   assert.strictEqual(go([96, 96], [[d[0], .5, 'g', 'was'], [d[0], 3, 'g', 'now']]).maybe, null); assert.deepStrictEqual(go([97, 97], [[d[0], 2, 'g', 'was'], [d[0], 2, 'h', 'was']]).maybe, { d: d[0], days: 1 });                                             // 다른 묶음끼리는 독립이다
   const f = go([97, 101], [[d[0], 2, 'g', 'was'], [d[0], 2, 'g', '2020-01-06']]); assert.deepStrictEqual(f.back, { d: d[1], days: 2 });
 });
+// ── GPT 12차 검토 12-1-01 의 추가 시험 ──
+test('14차 12-1. 체결 시각이 없으면 저장한 시각으로 어림하고 확정하지 않는다. 같은 초의 매수와 매도는 순서를 모른다고 적는다', () => {
+  const none = E.holdReport({ ...G, qty: 8, ids: ['x'] }, FLAT([100, 90, 90, 90]), [...GB, { ...AFT, tm: undefined }]); assert.deepStrictEqual([none.sure, none.unsure > 0], [false, true]);
+  const d = '2020-01-06', l = (tm1, tm2, o = {}) => [{ id: 'a', side: 'buy', date: '2020-01-02', tm: '10:00', qty: 5, px: 100 }, { id: 'b', side: 'buy', date: d, tm: tm1, qty: 5, px: 80, ...o }, { id: 'c', side: 'sell', date: d, tm: tm2, qty: 5, px: 90 }];
+  assert.deepStrictEqual(E.arrange(l('10:00:01', '10:00:01')).doubt, [d]); assert.deepStrictEqual(E.arrange(l('10:00:01', '10:00:02')).doubt, []); const p = E.position(l('10:00:01', '10:00:02')), q = E.position(l('10:00:02', '10:00:01')); assert.deepStrictEqual([p.qty, p.avg, q.qty, q.avg], [5, 90, 5, 80]);
+});
+test('14차 12-1. 달력 밖의 날짜와 휴장일은 거래일로 지어내지 않는다', () => {
+  assert.strictEqual(E.nextOpen('USD', '2027-12-31'), null); assert.strictEqual(E.nextOpen('KRW', '2030-01-02'), null); const r = RAW.holdReport({ ...H, date: '2030-01-02' }, { ccy: 'USD', d: ['2030-01-02', '2030-01-03'], c: [90, 95], o: [90, 95] }, [{ side: 'buy', date: '2030-01-01', tm: '10:00', qty: 10, px: 100 }], { next: x => E.nextOpen('USD', x) }); assert(r.error || r.sure === false);
+});
 console.log(`시험 ${n}개 모두 통과`);

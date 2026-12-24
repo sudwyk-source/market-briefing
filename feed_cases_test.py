@@ -471,6 +471,11 @@ def t40():
     assert "시가" in go(100000., l=99900., o=100009.) and "시가" in go(100000., l=99900., o=100001.) and "종가" in go(100000., h=100100., c=100101.)      # N07: 비싼 종목도 1원만 벗어나면 받지 않는다
     assert go(700., o=700.01) is None and "시가" in go(700., o=700.02) and go(.5, o=.5001) is None and "시가" in go(.5, o=.51)
     s = Store(); q = bars(D1); q["o"][-1] = q["h"][-1] + 1; o, r = s.build(src(A=q)); assert "px/A" not in o and "시가" in r["miss"]["A"]                      # 마지막 정상 저장 자료가 그대로 남는다
+    # 정수, 소수, 저가주, 분할로 나눈 값, 가격이 아닌 값
+    nan, inf = float("nan"), float("inf")
+    for a, ok in (((100, 99, 101), True), ((100, 100, 100), True), ((99, 100, 101), False), ((12.34, 12.3, 12.4), True), ((.5, .4999, .5001), True), ((.12345, .1, .1234), True), ((.1236, .1, .1234), False), ((1., .9999, 1.), True), ((52460 / 50, 52459 / 50, 52460 / 50), True), ((100 / 3, 33.33, 33.34), True),
+                  ((nan, 1, 2), False), ((1, nan, 2), False), ((1, 1, nan), False), ((inf, 1, 2), False), ((1, 1, inf), False), ((-5, -6, -4), False), ((1, -1, 2), False), ((0, 0, 1), False), ((None, 1, 2), False), (("1", 1, 2), False), ((True, 1, 2), False)):
+        assert M.within(*a) is ok, a
     for px, high, ok in ((100000., 100000., True), (100009., 100000., False), (100.01, 100., True), (100.02, 100., False)): assert M.within(px, high * .9, high) == ok
     s = Store(); s.t["px/A"][1]["c"][-2] = 100000.; k = [100000. if i == len(s.t["px/A"][1]["d"]) - 2 else x for i, x in enumerate(s.t["px/A"][1]["c"])]; old = {**s.t["px/A"][1], "c": k}; n = {**bars(D1)}; j = n["d"].index(old["d"][-2])
     n["c"] = [100005. if i == j else x for i, x in enumerate(n["c"])]; got, fix, _ = F.merge(n, old, NOW); assert [(x["k"], x["was"], x["now"]) for x in fix if x["d"] == n["d"][j] and x["k"] == "c"] == [("c", 100000., 100005.)]      # 비싼 종목의 작은 정정도 이력에 남긴다

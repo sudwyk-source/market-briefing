@@ -9,6 +9,7 @@
 //   5. 한국거래소 값이 없으면 자격이 있는 제3출처를 모두 본다. 자격은 그날을 뺀 200일 이상을 네이버와 견주어 100일에 99일 이상이 같고, 다른 날이 비율로 0.5% 이하이며, 1의 자리를 버린 값을 준다면 그런 날이 30일 이상 있는 것이다
 //   6. 자격이 있는 출처가 모두 네이버와 같거나(exact) 1의 자리만 버린 값(cut)이어야 한다. 하나라도 다르거나 없으면 정하지 않는다. 제3출처의 값을 대신 넣지 않고, 평균을 내지 않고, 맞는 출처만 고르지 않는다
 //   7. 정하지 못한 날은 pending 이고, 하나라도 남으면 최종 검증을 막는다
+//   8. 하루 30% 는 늘 앞날의 종가로 나눈다. 판 5 는 뒷날과 견줄 때 뒷날의 종가로 나누어, 앞 100 · 그날 100 · 뒤 70 처럼 실제로는 -30% 인 정상 움직임을 42.86% 로 보고 거부한다
 const VOL = .02, NEED = { days: 200, same: .99, cut: 30 }, num = v => typeof v === 'number' && isFinite(v) ? v : typeof v === 'string' && v.trim() !== '' && isFinite(v.replace(/,/g, '')) ? +v.replace(/,/g, '') : null, tidy = v => { v = num(v); return v !== null && Math.abs(v - Math.round(v)) < 1e-3 ? Math.round(v) : null; };
 // krx_third.py 의 kind 와 같은 나눔. a 제3출처, b 기준 출처
 function kind(a, b) { for (const [x, who] of [[a, '제3출처'], [b, '기준']]) { const v = num(x); if (v === null) return who + ' 자료 없음'; if (v < 0) return who + ' 음수'; if (v === 0) return who + ' 0'; if (tidy(v) === null) return who + ' 정수가 아님'; } a = tidy(a); b = tidy(b); return a === b ? 'exact' : a === Math.floor(b / 10) * 10 ? 'cut' : 'off'; }
@@ -29,7 +30,9 @@ function price(d, naver, daum, near) {
   const close = (a, b, e) => a && b && a.slice(0, 4).every((v, i) => v > 0 && b[i] > 0 && Math.abs(v / b[i] - 1) <= e), wait = why => ({ state: 'pending', use: null, why }); if (!naver || !daum) return wait('받지 못한 출처가 있음'); if (!close(naver, daum, 5e-4)) return wait('두 출처의 가격이 다름');
   if (!near.some(x => x[0] < d) || !near.some(x => x[0] > d) || !near.every(x => close(x[1], x[2], 1e-12) && close(x[1], x[3], 1e-12))) return wait('가격 조정 기준이 같은지 확인하지 못함'); return { state: 'fix', use: naver.slice(0, 4), why: '두 출처가 같음' };
 }
-module.exports = { kind, wide, unfit, volume, price, NEED, VOL };
+// 앞날의 종가 prev, 그날의 종가 c, 뒷날의 종가 next. 시간 순서대로 하루에 30% 를 넘게 움직이면 그 까닭. 앞뒤 가운데 하나만 있어도 된다
+function swing(prev, c, next) { const ok = v => typeof v === 'number' && isFinite(v) && v > 0, far = (a, b) => !(Math.abs(b - a) <= a * .3 * (1 + 1e-9)), got = v => v != null; if (![prev, c, next].filter(got).every(ok) || !ok(c)) return '가격이 아님'; return !got(prev) && !got(next) ? '견줄 종가가 없음' : got(prev) && far(prev, c) ? '앞날보다 30% 넘게 움직임' : got(next) && far(c, next) ? '뒷날에 30% 넘게 움직임' : null; }
+module.exports = { swing, kind, wide, unfit, volume, price, NEED, VOL };
 if (require.main === module) {
   const fs = require('fs'), path = require('path'), J = n => JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'data', 'history', n + '.json'), 'utf8')), Q = J('KRXODD'), T = J('KRXTHIRD').tickers, AFTER = '2022-12-31';
   for (const id of Object.keys(T)) {

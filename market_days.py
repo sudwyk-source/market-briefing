@@ -63,6 +63,8 @@ def expiring(now, cal=None):
 def within(x, low, high):
     """가격 x 가 저가와 고가 사이인가. 저장하는 자릿수(1 이상은 소수 둘째, 1 미만은 넷째 자리)로 맞춘 뒤 마지막 자리 하나까지만 봐준다.
     가격에 비례해 봐주면 비싼 종목에서 몇 원, 몇 달러의 오류를 놓친다. 원화 가격은 정수라 1원만 벗어나도 걸린다"""
+    if not all(isinstance(p, (int, float)) and not isinstance(p, bool) and 0 < p < float("inf") for p in (x, low, high)):
+        return False                # 0, 음수, 빈 값, 숫자가 아닌 값(NaN), 무한대는 가격이 아니다
     n = lambda p: Decimal(str(round(float(p), 2 if abs(p) >= 1 else 4)))
     one = lambda p: Decimal(".01" if abs(p) >= 1 else ".0001")
     return n(low) - one(low) <= n(x) <= n(high) + one(high)
