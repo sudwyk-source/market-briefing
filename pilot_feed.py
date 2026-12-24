@@ -510,8 +510,10 @@ def merge(new, old, now):
     elif new.get("split") is None:
         new["split"] = old.get("split")
     was, fix, kept = {d: i for i, d in enumerate(old["d"])}, [], {(x["d"], x["k"]) for x in new.get("kept") or []}
+    # 국내는 2026-09-14 부터 16~20시에 애프터마켓이 열린다. 그날 받은 거래량은 아직 끝난 값이 아니므로 다음에 달라져도 고침으로 적지 않는다. 날마다 적으면 이력이 거래량으로 차서 가격을 고친 기록이 밀려난다
+    soft = old["d"][-1] if new["ccy"] == "KRW" and old.get("got") and dt.datetime.fromisoformat(old["got"]).astimezone(ZoneInfo(ZONE["KRW"])).strftime("%Y-%m-%d") == old["d"][-1] else None
     for i, d in enumerate(new["d"]):
-        for f in "ohlcv" if d in was else "":
+        for f in "ohlc" + ("v" if d != soft else "") if d in was else "":
             a, b = old[f][was[d]], new[f][i]
             if a is None or b is None or (d, f) in kept or f == "v" and (lacks(new, f, i) or lacks(old, f, was[d])):
                 continue
