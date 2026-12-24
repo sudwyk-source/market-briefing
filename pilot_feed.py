@@ -16,6 +16,7 @@ px 와 meta 에만 쓴다. 사용자의 기록(trades, flows, holds, plans, sett
   fix     뒤늦게 바뀐 지난 값의 이력 [{d 날짜, k 칸, was, now, at 바뀐 것을 받은 시각}]
   filled  종가를 보완했던 날을 나중의 정식 종가와 견준 결과 [{d, px 보완한 값, at 그 가격의 기록 시각, final 정식 종가, seen}]
   halt    거래량이 0 이고 시가까지 전날 종가 그대로인 날. 거래 정지로 추정한다. 공식 거래 정지 자료를 받는 것은 아니다
+  vsoft   거래량이 아직 확정되지 않은 날. 마감 직후 출처가 주는 거래량은 다음 날 아침까지 바뀐다. 그 시장의 같은 날에 받은 마지막 봉과 종가를 보완한 날(fill)이 여기에 든다. 다음 날 다시 받아 정식 종가와 함께 온 것을 확인하면 빠진다
   kept    새 자료에서 빈 칸이 된 시가 · 거래량을 전에 받은 값으로 남긴 것 [{d, k, px, from 처음 받은 시각, at 남긴 시각}]
   gap     거래소가 열린 날인데 새로 받아도 봉이 없는 날
   short   자료가 짧은데 상장일을 받지 못해 까닭을 확인하지 못한 경우의 거래일 수
@@ -567,6 +568,28 @@ def compare(new, raw, old, at):
     return {"src": raw.get("src") or "daum", "at": at, "day": last, "n": n, "off": off[-LOG:], "none": none[-10:], **({"gone": gone} if gone else {}), **({"more": len(off) - LOG} if len(off) > LOG else {})}
 
 
+def soft_days(t, old=None):
+    """거래량이 확정되지 않은 날. 2026-12-22~24 의 수집 이력에서 여기에 드는 값은 뒤에 미국 최대 5.6%, 국내 최대 9.9% 바뀌었고, 들지 않는 값은 하나도 바뀌지 않았다
+    받은 때를 모르면 마지막 봉은 확정 전이다. 새 자료에 거래량이 없어 전에 받은 값을 이은 날은 그 값이 확정 전이었으면 그대로 확정 전이다"""
+    got, last, was = when(t.get("got")), t["d"][-1], set()
+    if old:
+        was = set(old["vsoft"] if isinstance(old.get("vsoft"), list) else soft_days(old))
+    out = set(t.get("fill") or {}) | {x["d"] for x in t.get("kept") or [] if x["k"] == "v" and x["d"] in was}
+    if got is None or got.astimezone(ZoneInfo(ZONE[t["ccy"]])).strftime("%Y-%m-%d") <= last:
+        out.add(last)
+    return sorted(d for d in out if d in t["d"])
+
+
+def vol_due(mine, now):
+    """거래량을 확정할 수 있는 때(그 시장의 다음 날)가 되었는데 아직 확정하지 않은 마지막 봉이 있는가. {종목: 날짜}"""
+    out = {}
+    for k, t in sorted(mine.items()):
+        d = t["d"][-1]
+        if now is not None and d in (t["vsoft"] if isinstance(t.get("vsoft"), list) else soft_days(t)) and now.astimezone(ZoneInfo(ZONE[t["ccy"]])).strftime("%Y-%m-%d") > d:
+            out[k] = d
+    return out
+
+
 def core(t):
     o = {k: x for k, x in t.items() if k not in ("got", "pxAt")}
     if o.get("chk"):
@@ -584,25 +607,25 @@ def waiting(px, ccy, due, cal=None):
     return {k: d for k, d in sorted(out.items()) if d}
 
 
-def state(ccy, meta, px, due):
-    """DONE 정식 종가까지 확인을 마침 / CHECK 보완한 종가로 저장했고 정식 종가와 견주는 일이 남음 / COLLECT 갱신이 남음"""
+def state(ccy, meta, px, due, now=None):
+    """DONE 정식 종가까지 확인을 마침 / CHECK 보완한 종가로 저장했고 정식 종가와 견주는 일이 남음 / VOLUME 다음 날이 되어 마지막 거래일의 거래량을 확정할 수 있음(now 를 줄 때만) / COLLECT 갱신이 남음"""
     mine, run = {k: r["data"] for k, r in px.items() if r["data"].get("ccy") == ccy}, (meta.get("runs") or {}).get(ccy) or {}
     fx = meta.get("fxRun") or {"ok": True}
     if not mine or any(t["d"][-1] < due for t in mine.values()) or run.get("ok") is not True or run.get("day") != due or fx.get("ok") is not True:
         return "COLLECT"
-    return "CHECK" if waiting(mine, ccy, due) else "DONE"
+    return "CHECK" if waiting(mine, ccy, due) else "VOLUME" if vol_due(mine, now) else "DONE"
 
 
 def is_done(ccy, meta, px, due):
     return state(ccy, meta, px, due) == "DONE"
 
 
-def after(ccy, meta, px, due):
+def after(ccy, meta, px, due, now=None):
     """이 시각보다 뒤에 만들어진 수집 파일만 쓴다. 앞선 실행이 이미 보고 거부했거나 정식 종가가 없던 파일을 다시 읽지 않기 위해서다. 없으면 None"""
     run, fx, t = (meta.get("runs") or {}).get(ccy) or {}, meta.get("fxRun") or {}, []
     if fx.get("ok") is False:
         t.append(fx.get("at"))
-    if run.get("due") == due and (run.get("why") and run.get("seen") or set(run.get("miss") or {}) - set(run.get("later") or []) or state(ccy, meta, px, due) == "CHECK"):
+    if run.get("due") == due and (run.get("why") and run.get("seen") or set(run.get("miss") or {}) - set(run.get("later") or []) or state(ccy, meta, px, due, now) in ("CHECK", "VOLUME")):
         t.append(run.get("at"))
     t = [x for x in map(when, t) if x]
     return max(t).isoformat() if t else None
@@ -639,6 +662,7 @@ def build(ccy, meta_doc, px, src, due, now, failed=None):
                     note.append(f"{k} {len(new['d'])}일치만 왔고 상장일을 받지 못해 자료가 일부인지 확인하지 못함")
             raw = new.pop("chk", None)
             new, fix, more = merge(new, old, now)
+            new["vsoft"] = soft_days(new, old)
             chk = compare(new, raw, (old or {}).get("chk"), at)
             if chk:
                 new["chk"] = chk
@@ -858,7 +882,7 @@ def main(argv=None):
         # need 가 적어 둔 시각을 읽는다. 저장소에서 받은 파일을 함께 넘기면 그것을 쓴다
         floor = None
         if a.meta and a.px:
-            floor = after(a.ccy, docs(a.meta)["app"]["data"], docs(a.px), due)
+            floor = after(a.ccy, docs(a.meta)["app"]["data"], docs(a.px), due, now)
         elif os.path.exists(note_path(a.ccy)):
             with open(note_path(a.ccy), encoding="utf-8") as f:
                 x = json.load(f)
@@ -873,11 +897,11 @@ def main(argv=None):
         return 0
     meta, px = docs(a.meta)["app"], docs(a.px)
     if a.cmd == "need":
-        st = state(a.ccy, meta["data"], px, due)
+        st = state(a.ccy, meta["data"], px, due, now)
         os.makedirs(os.path.dirname(note_path(a.ccy)), exist_ok=True)
         with open(note_path(a.ccy), "w", encoding="utf-8") as f:
-            json.dump({"at": now.isoformat(), "due": due, "after": after(a.ccy, meta["data"], px, due)}, f)
-        print(f"{'DONE' if st == 'DONE' else 'COLLECT'} {a.ccy} 확정된 마지막 거래일 {due}{'. 보완한 종가로 저장돼 있어 정식 종가와 견줘야 함' if st == 'CHECK' else ''}")
+            json.dump({"at": now.isoformat(), "due": due, "after": after(a.ccy, meta["data"], px, due, now)}, f)
+        print(f"{'DONE' if st == 'DONE' else 'COLLECT'} {a.ccy} 확정된 마지막 거래일 {due}{'. 보완한 종가로 저장돼 있어 정식 종가와 견줘야 함' if st == 'CHECK' else '. 마감 직후에 받은 거래량이라 확정된 값을 다시 받아야 함' if st == 'VOLUME' else ''}")
         if expiring(now):
             print(f"시장 달력이 {expiring(now)['to']}에 끝남. {expiring(now)['left']}일 남음. data/closed-days.json 을 늘려야 함")
         return 0

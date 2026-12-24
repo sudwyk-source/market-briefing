@@ -77,6 +77,38 @@ function fresh(root, X, now) {
   const t = when(X.index.generated), g = `자료를 받은 때(${String(X.index.generated).slice(0, 40)})`, c = X.shut.USD > X.shut.KRW ? 'USD' : 'KRW'; if (!(t > 0)) return `${g}가 시간대까지 적은 바른 시각이 아님`; if (t > now) return `${g}가 지금보다 뒤임`; if (t < X.shut[c]) return `${g}가 마지막 거래일(${X.last[c]})의 종가가 확정되는 때(${new Date(X.shut[c]).toISOString()})보다 앞임`;
   for (const k of ['KRXODD', 'KRXSOURCE', 'KRXTHIRD']) { const v = json(root, `${H}/${k}.json`).at, q = when(v); if (!(q > 0)) return `${k} 를 받은 때가 바른 시각이 아님 (${String(v).slice(0, 40)})`; if (k === 'KRXODD' && q < X.night) return `국내 거래량 대조가 마지막 거래일(${X.last.KRW})이 끝나기 전의 것임 (${v})`; } return null;
 }
+// 국내 대조 자료 세 개가 필요한 날을 실제로 담고 있는가. 받은 때와 다 받은 때가 바른 모양이어도, 그 안에 견주어야 할 날이 없으면 확인한 것이 아니다. 거래량 결정(ODD.json)을 다시 만드는 함수는 KRXODD 만 읽으므로 나머지 둘이 오래되거나 비어 있어도 알아채지 못한다
+// KRXODD    국내 종목마다 원본에 거래가 있던 날을 네이버 · 다음과 빠짐없이 견주었어야 한다. both 견준 날의 수, from 견준 첫날(분할 전은 가격 기준이 달라 뺀다), blind 한쪽 출처에 봉이 없던 날
+// KRXSOURCE 2022년까지 채운 봉(KRXCHECK 의 found)마다 네이버와 다른 회사의 값(다음 또는 거래소)이 있어야 한다. fchart 는 같은 회사, yahoo 는 원본과 같은 출처라 세지 않는다
+// KRXTHIRD  두 출처의 거래량이 달랐던 날(volBad)마다 제3출처의 값이 있어야 하고, 그때 본 세 값이 지금 자료와 같아야 한다. 볼 날의 목록은 KRXODD 에서 나오므로 KRXODD 를 다 받은 뒤에 받은 것이어야 한다
+const seoul = t => new Date(t + 9 * 36e5).toISOString().slice(0, 10), INDEP = ['daum', 'krx'];
+function sources(root, X, odd, kr, T) {
+  const O = json(root, H + '/KRXODD.json'), S = json(root, H + '/KRXSOURCE.json'), Q = json(root, H + '/KRXTHIRD.json'), C = json(root, H + '/KRXCHECK.json'), bad = (k, w) => `${k} 가 필요한 날을 담고 있지 않음: ${w}`, late = (q, l) => { const z = seoul(when(q.done ?? q.at)), d = l.filter(day).sort().at(-1); return d > z ? d : null; };
+  if (!plain(O.days) || !plain(O.vol) || !plain(O.apart)) return bad('KRXODD', '대조한 내용이 없음'); if (O.err !== undefined && !plain(O.err)) return bad('KRXODD', '받지 못한 출처의 기록이 잘못됨');
+  for (const id of kr) { const v = O.vol[id], e = ['naver', 'daum'].find(n => O.err?.[`${n} ${id}`]); if (!plain(O.days[id]) || !plain(v) || !Array.isArray(v.mine) || !Array.isArray(O.apart[id]?.days)) return bad('KRXODD', `${id} 의 대조가 없음`); if (e) return bad('KRXODD', `${id} 를 ${e} 에서 받지 못했음 (${String(O.err[`${e} ${id}`]).slice(0, 60)})`);
+    const f = T[id], cut = Object.keys(f.split || {}).filter(day).sort().at(-1) || f.d[0], on = new Map(f.d.map((d, i) => [d, f.v[i]])); if (!day(v.from) || v.from > cut) return bad('KRXODD', `${id} 를 ${v.from} 부터만 견줌 (${cut}부터 견주어야 함)`);
+    const none = new Set(['네이버에 봉이 없음', '다음에 봉이 없음'].flatMap(k => O.blind?.[id]?.[k] || []).filter(d => on.get(d) > 0 && d >= v.from)), n = f.d.filter((d, i) => d >= v.from && f.v[i] > 0).length; if (none.size) return bad('KRXODD', `${id} 를 견주지 못한 날이 있음 (${[...none].slice(0, 3)})`); if (v.both !== n) return bad('KRXODD', `${id} 를 견준 날이 ${v.both}일인데 원본에 거래가 있는 날은 ${n}일임`); }
+  const a = late(O, [...Object.values(O.days).flatMap(x => Object.keys(x)), ...Object.values(O.vol).flatMap(x => (x.mine || []).map(m => m[0]))]); if (a) return `KRXODD 에 받은 때보다 뒤의 날이 있음 (${a})`;
+  if (!day(S.to) || S.to < DESIGN || !plain(S.src)) return bad('KRXSOURCE', `${DESIGN} 까지 견준 기록이 없음`); if (seoul(when(S.at)) <= S.to) return `KRXSOURCE 를 받은 때(${S.at})가 견준 기간의 끝(${S.to})보다 앞임`;
+  for (const id of kr) { const no = Object.keys(C.tickers?.[id]?.found || {}).filter(d => !INDEP.some(n => Array.isArray(S.src[n]?.[id]?.days?.[d]))); if (no.length) return bad('KRXSOURCE', `${id} 의 채운 봉을 다른 회사의 출처와 견주지 않음 (${no.slice(0, 3)}${no.length > 3 ? ` 등 ${no.length}일` : ''})`); }
+  if (!plain(Q.tickers)) return bad('KRXTHIRD', '대조한 내용이 없음'); if (when(Q.at) < when(O.done ?? O.at)) return `KRXTHIRD 를 받은 때(${Q.at})가 KRXODD 를 다 받은 때(${O.done ?? O.at})보다 앞임. 제3출처에서 볼 날이 정해지기 전의 것이므로 다시 받아야 함`;
+  for (const id of kr) for (const x of odd.volBad[id]) { const q = Q.tickers[id]?.[x.d], got = Object.values(q?.third || {}).filter(y => Array.isArray(y?.that) && num(y.that[0]) && y.that[0] > 0); if (!plain(q)) return bad('KRXTHIRD', `두 출처의 거래량이 다른 날이 없음 (${id} ${x.d})`); if (!got.length) return bad('KRXTHIRD', `제3출처에서 받은 값이 없음 (${id} ${x.d})`); const w = ['was', 'naver', 'daum'].find(k => q[k] !== x[k]); if (w) return bad('KRXTHIRD', `그때 본 ${w} 값이 지금 자료와 다름 (${id} ${x.d})`); }
+  const b = late(Q, Object.values(Q.tickers).flatMap(x => Object.keys(x))); return b ? `KRXTHIRD 에 받은 때보다 뒤의 날이 있음 (${b})` : null;
+}
+// 종목 코드를 칸 이름으로 쓰는 자료에 모르는 종목이 있는가. 코드를 잘못 적은 예외는 아무 일도 하지 않으므로, 적은 사람은 처리한 줄 알고 계산은 모르는 채로 지나간다
+function strangers(root, X, ids) {
+  const l = [['GAPS.json 의 거래 정지 기록', X.gap.halt], ['GAPS.json 의 자료 누락 기록', X.gap.missing], ['배당 지급일 기록', X.pay], ['KRXCHECK', json(root, H + '/KRXCHECK.json').tickers], ['KRXODD', json(root, H + '/KRXODD.json').days], ['KRXTHIRD', json(root, H + '/KRXTHIRD.json').tickers]]; for (const [n, o] of l) { if (o !== undefined && !plain(o)) return `${n}의 모양이 잘못됨`; const id = Object.keys(o || {}).find(k => !ids.includes(k)); if (id) return `${n}이 모르는 종목을 가리킴 (${id})`; }
+  for (const k of ['closed', 'absent']) { const c = Object.keys(X.gap[k] || {}).find(c => !X.open[c]); if (c) return `GAPS.json 의 ${k} 가 모르는 시장을 가리킴 (${c})`; } return null;
+}
+// 거래가 없던 날의 가격. 거래가 없으면 새 가격도 없으므로 네 가격이 모두 앞날의 종가와 같아야 한다(지금 자료의 거래 없는 날은 모두 그렇다). 이 자료의 가격은 분할을 반영한 값이라, 정지 동안 분할이 있어도 봉에는 변화가 없는 것이 맞다
+// 분할 비율만큼 바뀌었으면 분할이 반영되지 않은 구간이 섞인 것이라 받지 않는다. 권리락처럼 거래소가 기준가격을 새로 정한 날은 예외 기록에 base { on 그날, was 앞날의 종가, now 그날의 값, src, why } 를 따로 적은 것만 받는다. 정지의 까닭과 가격이 바뀐 까닭은 다른 일이다
+function still(f, since, notes) {
+  for (let i = 0; i < f.d.length; i++) { const d = f.d[i]; if (d < since || f.v[i] !== 0) continue; const [o, h, l, c] = K.map(k => f[k][i]), p = i ? f.c[i - 1] : null, eq = (a, b) => Math.abs(a / b - 1) <= 1e-9; if (!eq(h, l) || !eq(o, l) || !eq(c, l)) return `거래가 없는 날에 가격이 움직임 (${d}, 시가 ${o} 고가 ${h} 저가 ${l} 종가 ${c})`; if (p === null || eq(c, p)) continue;
+    const cut = Object.entries(f.split || {}).find(([x, r]) => Math.abs(Date.parse(x) - Date.parse(d)) <= 31 * 864e5 && [r, 1 / r].some(r => Math.abs(c / p / r - 1) <= .02)); if (cut) return `거래가 없는 날의 가격이 분할 비율(${cut[0]}, ${cut[1]}배)만큼 바뀜. 분할이 반영되지 않은 가격이 섞임 (${d}, ${p} → ${c})`;
+    const n = notes.find(x => x?.from <= d && d <= x?.to && plain(x.base) && x.base.on === d)?.base; if (!n) return `거래가 없는 날에 가격이 바뀐 근거(base)가 없음 (${d}, ${p} → ${c})`; const w = n.was !== p || n.now !== c ? '적은 값이 실제 봉과 다름' : source(n); if (w) return `거래가 없는 날에 가격이 바뀐 근거가 잘못됨: ${w} (${d})`; }
+  for (const x of notes) if (x?.base !== undefined) { const i = plain(x.base) ? f.d.indexOf(x.base.on) : -1; if (i < 1 || f.v[i] !== 0 || f.c[i] === f.c[i - 1] || !(x.from <= x.base.on && x.base.on <= x.to)) return `가격이 바뀐 근거(base)가 자료에 없는 일을 가리킴 (${x.base?.on})`; }
+  return null;
+}
 // 쓰는 자료를 받은 때 가운데 가장 늦은 것. 읽은 파일마다 맨 위 칸의 generated, at, done 을 모두 본다. { at } 또는 { why }
 function latest(root, files, now) {
   let at0 = -Infinity, from = null; for (const p of files) { if (!p.endsWith('.json')) continue; const f = json(root, p); if (!plain(f)) continue; const id = path.basename(p, '.json'), need = p === `${H}/${id}.json` ? TIMED[id] : null; for (const k of STAMP) { if (!(k in f) && k !== need && !(need && k === 'done')) continue; const t = when(f[k]); if (!(t > 0)) return { why: k === 'done' && !(k in f) ? `${id} 를 다 받은 때(done)가 없음. 받는 도중에 멈춘 자료일 수 있으므로 다시 받아야 함` : `${id} 를 받은 때(${k})가 시간대까지 적은 바른 시각이 아님 (${String(f[k]).slice(0, 40)})` }; if (t > now) return { why: `${id} 를 받은 때(${k})가 지금보다 뒤임 (${f[k]})` }; if (k === 'done' && need && t < when(f[need])) return { why: `${id} 를 다 받은 때가 받기 시작한 때보다 앞임 (${f.done})` }; if (t > at0) { at0 = t; from = `${id}.${k}`; } } }
@@ -104,7 +136,7 @@ function odder(f, X, end) {
   for (const q of runs) { const last = q.to === list.at(-1), x = l.find(y => y?.from === q.from) ?? l.find(y => y?.to === q.to); if (x) used.add(x);
     if (!x && q.n <= LONG && !last && sum <= MANY) { const y = s0.find(y => y?.from === q.from) ?? s0.find(y => y?.to === q.to), w = proof(y, 'to', q.from, q.to, X.now, true); if (y) used.add(y); if (w) return `거래가 없는 날의 까닭과 출처가 없음 (${q.from}~${q.to}, ${q.n}거래일). ${w}`; continue; }
     const w = proof(x, 'to', q.from, q.to, X.now); if (w) return `${last ? `거래가 없는 날이 ${X.end[id] ? '상장폐지일' : '마지막 거래일'}까지 이어짐` : q.n > LONG ? `거래가 ${LONG}거래일 넘게 멈춤` : `거래가 없는 날이 모두 ${sum}일임`} (${q.from}~${q.to}, ${q.n}거래일). ${w}`; }
-  return [...l, ...s0].some(x => !used.has(x)) ? '거래 정지를 확인한 기록이 자료에 없는 때를 가리키거나 겹침' : null;
+  return [...l, ...s0].some(x => !used.has(x)) ? '거래 정지를 확인한 기록이 자료에 없는 때를 가리키거나 겹침' : still(f, since, [...l, ...s0]);
 }
 // 날짜의 모양과 차례, 값의 개수. 원본에도 쓴다
 function shape(f) {
@@ -129,6 +161,8 @@ function covers(f, X) {
 function listed(f, X) {
   const x = X.index.tickers[f.id], q = ['ccy', 'sector', 'since'].find(k => f[k] !== x[k]); if (q) return `${q} 가 목록과 다름 (${f[q]}, 목록 ${x[q]})`; const w = ['pay', 'end', 'miss'].find(k => k in f); if (w) return `종목 파일에 있으면 안 되는 칸이 있음 (${w}). 따로 적은 파일에서만 읽음`; if (!(x.from === f.d[0] && x.to === f.d.at(-1) && x.n === f.d.length)) return `목록에 적힌 기간이나 개수와 다름 (${x.from}~${x.to} ${x.n}개)`; if (!plain(f.div) || !plain(f.split)) return '배당이나 분할의 기록이 없음';
   if (x.div !== Object.keys(f.div).length || JSON.stringify(x.split) !== JSON.stringify(f.split)) return '배당 건수나 분할이 목록과 다름'; const own = new Set(f.d), b = [...Object.entries(f.div), ...Object.entries(f.split)].find(([d, v]) => !own.has(d) || !(num(v) && v > 0)); if (b) return `배당이나 분할의 날짜 또는 값이 잘못됨 (${b[0]})`;
+  // 거래량이 0인 날의 목록은 시세와 함께 만든다. 목록에만 있거나 시세에만 있으면 둘 가운데 하나가 다른 때의 것이다
+  const zero = f.d.filter((d, i) => f.v[i] === 0); if (!Array.isArray(x.zeroVol)) return '거래량이 0인 날의 목록(zeroVol)이 없음'; const z = zero.find(d => !x.zeroVol.includes(d)) || x.zeroVol.find((d, i) => !zero.includes(d) || x.zeroVol.indexOf(d) !== i); if (z !== undefined) return zero.includes(z) && x.zeroVol.includes(z) ? `거래량이 0인 날의 목록에 같은 날이 두 번 있음 (${z})` : `거래량이 0인 날의 목록이 시세와 다름 (${z}, ${zero.includes(z) ? '시세에만 있음' : '목록에만 있음'})`;
   const p = Object.entries(X.pay[f.id] || {}).find(([d, q]) => !(d in f.div) || !day(q) || q < d); return p ? `배당 지급일이 잘못됨 (${p[0]})` : null;
 }
 // 국내 전체 기간 보완본. 원본과 다른 날마다 log 에 { d, was 원본의 봉(없으면 null), now 고친 봉, src 출처, why 까닭 }이 있어야 하고, 2022년까지는 사용자가 확정한 보완본과 똑같아야 한다
@@ -159,14 +193,14 @@ function measure(root, o = {}) {
   const T = Object.fromEntries(ids.map(id => [id, json(root, `${H}/${id}.json`)])), kr = ids.filter(id => T[id].ccy === 'KRW'), F = o.fill || require('./krx_fill.js'), gone = kr.filter(id => !has(root, fullOf(id))); if (gone.length) return { why: `전체 기간의 국내 보완본이 없음 (${gone.join(', ')})` };
   const bad = oddWrong(json(root, ODD), kr, JSON.parse(JSON.stringify(F.odds()))); if (bad) return { why: bad, step: 'review' };
   const hash = F.ruleHash(), led = json(root, LEDGER); if (led.rule?.hash !== hash) return { why: '보완 규칙이 고정한 판과 다름', step: 'review' };
-  const lack = kr.filter(id => !has(root, doneOf(id))); if (lack.length) return { why: `확정한 국내 보완본이 없음 (${lack.join(', ')})` }; const X = { ...context(root), now }, stray = ['early', 'halt', 'cause'].flatMap(k => Object.keys(plain(X.exc) && plain(X.exc[k]) ? X.exc[k] : {})).find(id => !ids.includes(id)), alien = Object.keys(X.end).find(id => !ids.includes(id)); if (stray) return { why: `예외를 확인한 기록이 모르는 종목을 가리킴 (${stray})`, step: 'review' }; if (alien) return { why: `상장폐지 기록이 모르는 종목을 가리킴 (${alien})`, step: 'review' }; const odd = json(root, ODD), review = why => ({ why, step: 'review' }), span = {}, left = {};
+  const lack = kr.filter(id => !has(root, doneOf(id))); if (lack.length) return { why: `확정한 국내 보완본이 없음 (${lack.join(', ')})` }; const X = { ...context(root), now }, stray = ['early', 'halt', 'cause'].flatMap(k => Object.keys(plain(X.exc) && plain(X.exc[k]) ? X.exc[k] : {})).find(id => !ids.includes(id)), alien = Object.keys(X.end).find(id => !ids.includes(id)); if (stray) return { why: `예외를 확인한 기록이 모르는 종목을 가리킴 (${stray})`, step: 'review' }; if (alien) return { why: `상장폐지 기록이 모르는 종목을 가리킴 (${alien})`, step: 'review' }; const other = strangers(root, X, ids); if (other) return { why: other, step: 'review' }; const odd = json(root, ODD), review = why => ({ why, step: 'review' }), span = {}, left = {};
   for (const id of ids) {
     const r = T[id], w = r.id !== id ? '종목 코드가 다름' : shape(r) || listed(r, X); if (w) return review(`원본이 잘못됨: ${w} (${id})`);
     if (kr.includes(id)) { const f = json(root, fullOf(id)), k = korean(id, f, r, X, json(root, doneOf(id)), odd); if (k) return review(k.includes(id) ? k : `${k} (${id})`); left[id] = f.left; span[id] = [f.d[0], f.d.at(-1), f.d.length]; continue; }
-    const u = values(r) || covers(r, X); if (u) return review(`미국 자료가 잘못됨: ${u} (${id})`); const z = r.d.find((d, i) => r.v[i] === 0 && !X.index.tickers[id].zeroVol?.includes(d)); if (z) return review(`미국 자료가 잘못됨: 거래량이 0인 날의 기록이 없음 (${id} ${z})`); span[id] = [r.d[0], r.d.at(-1), r.d.length];
+    const u = values(r) || covers(r, X); if (u) return review(`미국 자료가 잘못됨: ${u} (${id})`); span[id] = [r.d[0], r.d.at(-1), r.d.length];
   }
   const fx = money(root, X); if (fx) return review(fx); const old = fresh(root, X, now); if (old) return review(old);
-  const all = [...FIXED, ...(has(root, EXC) ? [EXC] : []), ...raw, ...kr.map(fullOf), ...kr.map(doneOf)].sort(), got = latest(root, all, now); if (got.why) return review(got.why); const seen = [...['early', 'halt', 'cause'].flatMap(k => Object.values(X.exc[k] || {}).flat()), ...Object.values(X.end)].filter(x => x.on).map(x => Date.parse(x.on + 'T00:00:00+09:00'));
+  const all = [...FIXED, ...(has(root, EXC) ? [EXC] : []), ...raw, ...kr.map(fullOf), ...kr.map(doneOf)].sort(), got = latest(root, all, now); if (got.why) return review(got.why); const thin = sources(root, X, odd, kr, T); if (thin) return review(thin); const seen = [...['early', 'halt', 'cause'].flatMap(k => Object.values(X.exc[k] || {}).flat()), ...Object.values(X.end)].filter(x => x.on).map(x => Date.parse(x.on + 'T00:00:00+09:00'));
   const files = Object.fromEntries(all.map(p => [p, sha(fs.readFileSync(at(root, p)))])), body = { rule: { version: F.VERSION, hash }, period: PERIOD, node: o.node || process.version, args: [], span, left, files };
   return { body, seal: sha(JSON.stringify(body)), kr, odd, got: Math.max(got.at, ...seen), from: got.from };
 }
@@ -205,7 +239,7 @@ function full(id, root = ROOT) {
   const r = json(root, `${H}/${id}.json`); if (r.ccy !== 'KRW') return r; if (!has(root, fullOf(id))) throw new Error(`전체 기간의 국내 보완본이 없습니다 (${id})`);
   const f = json(root, fullOf(id)), w = has(root, doneOf(id)) ? korean(id, f, r, context(root), json(root, doneOf(id)), json(root, ODD)) : '확정한 국내 보완본이 없음'; if (w) throw new Error(`${w} (${id})`); return f;
 }
-module.exports = { pack, KINDS, ended, EXC, LONG, MANY, TIMED, latest, context, roster, fresh, when, local, UNI, LIST, NEED, WHO, shape, values, covers, doneOf, ran, status, begin, measure, oddWrong, full, PERIOD, FIXED, CODE, FULL, ODD, LEDGER, RUN, fullOf, sha, STEPS };
+module.exports = { still, sources, strangers, pack, KINDS, ended, EXC, LONG, MANY, TIMED, latest, context, roster, fresh, when, local, UNI, LIST, NEED, WHO, shape, values, covers, doneOf, ran, status, begin, measure, oddWrong, full, PERIOD, FIXED, CODE, FULL, ODD, LEDGER, RUN, fullOf, sha, STEPS };
 if (require.main === module) {
   const s = status(); if (process.argv.includes('--seal')) {
     const m = ran(ROOT) ? { why: s.why } : measure(ROOT), why = m.why || (m.odd.pending.length ? s.why : null); if (why) { console.error('고정하지 않음: ' + why); process.exit(1); }

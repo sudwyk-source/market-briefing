@@ -33,4 +33,26 @@ t2 = {k: v[:3] + v[4:] for k, v in t.items()}
 assert O.blind(t2, A, B, day(1))["원본에 봉이 없음"] == [day(4)] and O.blind(t, {}, {}, day(10)) == {"원본의 거래량이 0": [day(10)], "네이버에 봉이 없음": [day(10)], "다음에 봉이 없음": [day(10)]}
 assert O.near(t, day(3)) == [day(i) for i in (1, 2, 4, 5, 6, 7, 8)] == O.near({"d": t["d"][:2] + t["d"][3:]}, day(3)) and O.near(t, day(10))[-1] == day(9)      # 봉이 없는 날도 앞뒤를 찾는다
 n += 4
+
+import contextlib, io, json, tempfile
+import krx_official as K
+with tempfile.TemporaryDirectory() as t:      # 거래소 파일의 세는 기준 표시. 애프터마켓을 뺀 것이 확인된 경우(narrow)는 뒤의 기간에 앞과 같은 기준을 적는다. 값은 지어낸 것이다
+    K.OUT, K.PICKS = os.path.join(t, "o.json"), []
+    with open(os.path.join(t, "2026-09-15.csv"), "w", encoding="utf-8") as f:
+        f.write("종목코드,시장구분,거래량\n000660,KOSPI,10\n005930,KOSPI,20\n")
+    def base(**k):
+        if os.path.exists(K.OUT):
+            os.remove(K.OUT)
+        with contextlib.redirect_stdout(io.StringIO()):
+            K.main(t, **k)
+        d = json.load(open(K.OUT, encoding="utf-8"))
+        return d.get("base"), d.get("baseAfter")
+    assert [base(), base(base=True), base(after=True), base(narrow=True)] == [(None, None), (K.BASE, None), (None, K.BASE2), (None, K.BASE)]
+    try:
+        base(after=True, narrow=True)
+        raise AssertionError("서로 다른 두 표시를 함께 받음")
+    except SystemExit:
+        pass
+    assert not os.path.exists(K.OUT)
+n += 2
 print(f"거래량 비교 시험 {n}개 모두 통과")

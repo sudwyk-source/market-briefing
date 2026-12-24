@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """한국거래소에서 사람이 내려받은 CSV 에서 거래량만 읽어 data/history/VOL20KRX.json 에 적는다. 방법과 받을 날짜는 KRX-DOWNLOAD.md 에 있다.
 
-python pullback/krx_official.py <폴더> [--base] [--base-after]     폴더 안의 파일 이름은 거래일이다(2026-01-14.csv 또는 20260114.csv). 내려받을 때의 이름에는 받은 날이 붙어 거래일을 알 수 없다
+python pullback/krx_official.py <폴더> [--base] [--base-after | --base-after-narrow]     폴더 안의 파일 이름은 거래일이다(2026-01-14.csv 또는 20260114.csv). 내려받을 때의 이름에는 받은 날이 붙어 거래일을 알 수 없다
 --base 는 2026-09-13 까지의 값이 정규장과 시간외를 넣고 대체거래소(NXT)를 뺀 것임을 화면의 안내에서 확인한 뒤에만 붙인다
 --base-after 는 2026-09-14 부터의 값이 애프터마켓(16시~20시)까지 넣고 대체거래소를 뺀 것임을 확인한 뒤에만 붙인다. 두 기간은 따로 확인한다. 붙이지 않으면 기준을 모르는 값으로 남고 규칙은 그 값을 공식 값으로 쓰지 않는다
+--base-after-narrow 는 2026-09-14 부터의 값이 애프터마켓을 넣지 않은 것임을 확인한 뒤에만 붙인다. 네이버와 세는 범위가 다르므로 정확도의 맞음과 틀림에 넣지 않고 따로 견준다
 시장은 CSV 의 「시장구분」 칸에서 읽는다. 가격은 읽지 않는다. 이미 적힌 값과 다르면 멈춘다. 이 파일을 만든다고 규칙이나 시세가 바뀌지 않는다
 """
 import csv, datetime as dt, io, json, os, re, sys
@@ -45,7 +46,9 @@ def read(raw, codes):
     return out
 
 
-def main(folder, base=False, after=False):
+def main(folder, base=False, after=False, narrow=False):
+    if after and narrow:
+        sys.exit("--base-after 와 --base-after-narrow 는 서로 다른 것을 확인했다는 표시라 함께 붙일 수 없음")
     codes = [p["code"] for f in PICKS if os.path.exists(f) for p in json.load(open(f, encoding="utf-8"))["pick"]] + MORE
     d = json.load(open(OUT, encoding="utf-8")) if os.path.exists(OUT) else {"src": "한국거래소 정보데이터시스템 [12001] 전종목 시세 (사람이 내려받음)", "v": {}}
     for n in sorted(os.listdir(folder)):
@@ -66,10 +69,12 @@ def main(folder, base=False, after=False):
         d["base"] = BASE
     if after:
         d["baseAfter"] = BASE2
+    if narrow:
+        d["baseAfter"] = BASE
     d["at"] = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
     with open(OUT, "w", encoding="utf-8") as f:
         json.dump(d, f, ensure_ascii=False, separators=(",", ":"))
 
 
 if __name__ == "__main__":
-    main(next(a for a in sys.argv[1:] if not a.startswith("--")), "--base" in sys.argv, "--base-after" in sys.argv)
+    main(next(a for a in sys.argv[1:] if not a.startswith("--")), "--base" in sys.argv, "--base-after" in sys.argv, "--base-after-narrow" in sys.argv)

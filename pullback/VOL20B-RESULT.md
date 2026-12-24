@@ -13,7 +13,7 @@
 | 공식 값 대비 정확도 | 미상 | 거래소 공식 값이 0건이다 |
 | 오류율 | 미상 | 위와 같다 |
 
-공식 값을 받으면 `node pullback/krx_official_report.js` 가 아래 두 줄을 채운다. 정확도는 공식 값을 보기 전의 자동 결정으로 센다(18차). 그 결정 511건은 `VOL20B-AUTO.json` 에 고정했다. 받는 방법은 [KRX-DOWNLOAD.md](KRX-DOWNLOAD.md) 에 있다.
+공식 값을 받으면 `node pullback/krx_official_report.js` 가 아래 두 줄을 채운다. 정확도는 공식 값을 보기 전의 자동 결정으로 센다(18차). 그 결정 511건은 `VOL20B-AUTO.json` 에, 결정한 거래량은 `data/history/VOL20B-VALUES.json` 에 고정했다(19차). 고정한 것과 규칙이나 자료가 다르면 정확도를 내지 않는다. 거래소 값이 애프터마켓을 뺀 것이면 2026-09-14 뒤의 4일은 정확도에서 빼고 별도 비교에만 적는다. 받는 방법은 [KRX-DOWNLOAD.md](KRX-DOWNLOAD.md) 에 있다.
 
 ## 고친 규칙은 뜻대로 움직였는가
 
