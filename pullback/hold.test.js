@@ -319,4 +319,12 @@ test('12차 N04. 확인 대기 배당이 앞당길 수 있으면 투자원금 �
   const g = go([99, 101], { divWait: [[d[0], .6], [d[0], .5]] }); assert.strictEqual(g.back.from, d[0]); const all = go([99, 101], { divWait: [[d[1], 2]] }, [...GB, { ...S1, px: 99 }]); assert.deepStrictEqual([all.divWait, all.back, all.backSure], [0, null, true]);      // 여러 건은 합쳐서 보고, 다 판 뒤의 배당은 상관없다
   const l = go([80, 85], { divWait: [[d[0], 3]] }); assert.strictEqual(l.lossWait, true); assert.strictEqual(go([80, 85], { divWait: [[d[1], 3]] }).lossWait, false); const k = E.holdStats([a, b, z]).back; assert.deepStrictEqual(k, { n: 2, days: 1.5, open: 0, vague: 1 });
 });
+test('14차 R07. 한 배당의 앞뒤 기록은 한쪽만 지급된 것으로도 셈한다. 서로 다른 배당일 때만 되는 회복은 따로 적는다', () => {
+  const t = c => FLAT([100, 90, ...c]), go = (c, w, o) => E.holdReport(G, t(c), GB, { tax: 0, divWait: w, ...o }), d = ['2020-01-06', '2020-01-07'], S = r => E.holdStats([r]).back;
+  const a = go([97, 97], [[d[0], 2], [d[1], 2]]), b = go([97, 97], [[d[0], 2, 'g', 'was'], [d[1], 2, 'g', 'now']]); assert.deepStrictEqual(a.maybe, { d: d[1], days: 2 }); assert.deepStrictEqual(b.maybe, { d: d[1], days: 2, both: true }); assert.deepStrictEqual([S(a), S(b)], [{ n: 0, days: null, open: 0, vague: 1 }, { n: 0, days: null, open: 0, vague: 1 }]);
+  const c = go([97, 98.5], [[d[0], 2, 'g', 'was'], [d[1], 2, 'g', 'now']]); assert.deepStrictEqual(c.maybe, { d: d[1], days: 2 }); assert.deepStrictEqual([go([97, 97], [], { div: [[d[1], 2]] }).maybe, go([97, 97], [], { div: [[d[1], 2]] }).backSure], [null, true]);      // 한쪽만으로도 되면 표시가 없고, 정정으로 고르면 회복하지 못한 것으로 확정이다
+  const m = go([97, 97], [[d[0], .2, 'g', 'was'], [d[1], 3, 'g', 'was'], [d[0], 3, 'g', 'now']]); assert.deepStrictEqual(m.maybe, { d: d[0], days: 1 }); const e = go([96, 96], [[d[0], .5, 'g', 'was'], [d[1], 3, 'g', 'was'], [d[0], 3, 'g', 'now']]); assert.deepStrictEqual(e.maybe, { d: d[1], days: 2, both: true });      // 같은 날의 두 금액은 더하지 않는다
+  assert.strictEqual(go([96, 96], [[d[0], .5, 'g', 'was'], [d[0], 3, 'g', 'now']]).maybe, null); assert.deepStrictEqual(go([97, 97], [[d[0], 2, 'g', 'was'], [d[0], 2, 'h', 'was']]).maybe, { d: d[0], days: 1 });                                             // 다른 묶음끼리는 독립이다
+  const f = go([97, 101], [[d[0], 2, 'g', 'was'], [d[0], 2, 'g', '2020-01-06']]); assert.deepStrictEqual(f.back, { d: d[1], days: 2 });
+});
 console.log(`시험 ${n}개 모두 통과`);

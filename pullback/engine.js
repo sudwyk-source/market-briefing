@@ -374,17 +374,21 @@
     // 앞에 빠진 날이 있으면 처음 되찾은 날은 그 사이일 수도 있다. 확인한 날과 함께 가장 이른 가능성(from)을 남긴다
     // 확인 대기 배당. 정정인지 다른 배당인지 몰라 손익에 넣지 않는다. 그날 갖고 있었으면 결과가 달라질 수 있어 확정하지 않는다
     // 주가가 평단을 되찾은 날(price)은 배당과 상관없다. 투자원금을 되찾은 날(back)은 대기 배당을 모두 받은 것으로 셈했을 때(more) 더 이르면 그날을 from 에 남기고 wait 를 단다. 아직 되찾지 못했는데 대기 배당이 확정되면 되찾은 것이 되는 경우는 maybe 다
-    const waits = (opt.divWait || []).filter(([x, v]) => x > h.date && x <= asof && num(v)).map(([x, v]) => ({ d: x, amt: h.qty * (sold.filter(q => q.d < x).at(-1)?.left ?? 1) * v * tax })).filter(x => x.amt > 0), waitDiv = waits.length, more = i => waits.reduce((s, x) => x.d <= d[i] ? s + x.amt : s, 0);
-    let low = null, dip = null, loss = null, lossUp = null, price = null, back = null, maybe = null, days = 0, blank = 0; const first = q => { const f = gone.find(x => x < q); return { d: q, days: nthDay(q), ...(f ? { from: f } : {}) }; };
+    // 대기 배당은 [배당락일, 금액, 묶음, 쪽] 으로 받는다. 묶음이 없으면 서로 독립된 배당이다
+    const waits = (opt.divWait || []).filter(([x, v]) => x > h.date && x <= asof && num(v)).map(([x, v, g, alt], k) => ({ d: x, amt: h.qty * (sold.filter(q => q.d < x).at(-1)?.left ?? 1) * v * tax, g: g ?? k, alt })).filter(x => x.amt > 0), waitDiv = waits.length;
+    // 한 묶음(g)의 기록은 같은 배당의 앞뒤 기록일 수도, 서로 다른 배당일 수도 있다. only 는 묶음마다 한쪽(alt)만 지급된 것으로 셈한 상한, more 는 모두 지급된 것으로 셈한 상한이다. 한 묶음에 같은 날의 두 금액이 있으면 큰 쪽만 센다
+    const cap = (i, key, join) => { const G = {}; for (const x of waits) if (x.d <= d[i]) { const o = G[x.g] ??= {}, k = x[key] ?? ''; o[k] = key === 'd' ? Math.max(o[k] || 0, x.amt) : (o[k] || 0) + x.amt; } return Object.values(G).reduce((s, o) => s + join(Object.values(o)), 0); }, more = i => cap(i, 'd', l => l.reduce((a, b) => a + b, 0)), only = i => cap(i, 'alt', l => Math.max(...l));
+    let low = null, dip = null, loss = null, lossUp = null, price = null, back = null, maybe = null, one = null, days = 0, blank = 0; const first = q => { const f = gone.find(x => x < q); return { d: q, days: nthDay(q), ...(f ? { from: f } : {}) }; };
     for (let i = 1; i < n && !(end && d[i] > end); i++) {
       days++; if (!low || c[i] < low.c) low = { d: d[i], c: c[i] }; if (l[i] == null) blank++; else if (!dip || l[i] < dip.l) dip = { d: d[i], l: l[i] };
-      const v = (value(i) / start - 1) * 100, up = v + more(i) / start * 100; if (!loss || v < loss.v) loss = { d: d[i], v }; if (!lossUp || up < lossUp.v) lossUp = { d: d[i], v: up }; if (!maybe && value(i) + more(i) >= base * (1 - 1e-9)) maybe = first(d[i]);
+      const v = (value(i) / start - 1) * 100, up = v + more(i) / start * 100; if (!loss || v < loss.v) loss = { d: d[i], v }; if (!lossUp || up < lossUp.v) lossUp = { d: d[i], v: up }; if (!maybe && value(i) + more(i) >= base * (1 - 1e-9)) maybe = first(d[i]); if (!one && value(i) + only(i) >= base * (1 - 1e-9)) one = d[i];
       if (!price && c[i] >= h.avg * (1 - 1e-9)) price = first(d[i]); if (!back && value(i) >= base * (1 - 1e-9)) back = first(d[i]);
     }
     if (blank) dip = null;                                                 // 저가가 하루라도 빠지면 최저가를 알 수 없다
     // sure 는 매도 가정 가격과 마지막 평가 손익이 확인된 값인가. path 는 그 사이의 시세가 빠짐없이 확인된 값인가, backSure 는 투자원금 회복일(또는 아직 회복 못 했다는 것)까지 확정인가다. 셋은 따로 센다
     const path = !noCal && !S.cut && !unsure && !gone.length;
-    if (back && maybe && maybe.d < back.d) back = { ...back, from: [maybe.d, maybe.from, back.from].filter(Boolean).sort()[0], wait: true }; if (back) maybe = null;
+    if (maybe && (!one || one > maybe.d) && !(back && back.d <= maybe.d)) maybe.both = true;                              // 묶음의 기록이 서로 다른 배당이라 모두 지급될 때만 되는 날이다
+    if (back && maybe && maybe.d < back.d) back = { ...back, from: [maybe.d, maybe.from, back.from].filter(Boolean).sort()[0], wait: true, ...(maybe.both ? { both: true } : {}) }; if (back) maybe = null;
     const lossWait = !!loss && Math.min(0, loss.v) - Math.min(0, lossUp.v) < -1e-9;                                    // 대기 배당이 확정되면 자산의 최대 감소 폭이 줄어드는가
     const now = V.out(seen), whole = now.pnl >= -base * 1e-9, got = value(seen) - h.qty * left * c[seen] * f;
     // 원화로 본 결과. 산 날의 환율이 모든 매수 기록에 있어야 한다

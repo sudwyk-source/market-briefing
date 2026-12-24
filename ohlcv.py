@@ -16,6 +16,7 @@ collect.py 의 시세 수집과 같은 출처(야후 차트 API, 실패 시 stoo
   novol  거래량을 받지 못한 날. v 에는 0 으로 들어 있다
   split  {날짜: 몇 대 1}. 액면분할 기록. 출처가 주지 않으면 null
   born   첫 거래일
+  chk    국내 종목만. 다른 출처(다음 금융)의 같은 날 봉 {src, got, rows: {날짜: [시가, 고가, 저가, 종가, 거래량]}}. 견주는 데만 쓰고 위의 값은 바꾸지 않는다. 받지 못하면 {src, got, err}
 파일 끝의 want 는 받으려고 한 종목과 통화다. 받지 못한 종목이 어느 시장 것인지 알 수 있다.
 
 결과 파일은 raw.githubusercontent.com 으로 공개된다.
@@ -171,6 +172,41 @@ def ohlcv_stooq(sym):
     return rows, {"div": None, "at": None, "fill": {}, "novol": [], "split": None, "born": None}
 
 
+def second_krw(sym, first):
+    """국내 종목의 두 번째 출처. first 날짜까지의 일봉을 받는다. 거래량은 세는 기준이 다르다(다음이 늘 적다)"""
+    code, out = sym.split(".")[0], {}
+    for p in range(1, 9):
+        r = get(f"https://finance.daum.net/api/quote/A{code}/days", timeout=12, params={"symbolCode": f"A{code}", "page": p, "perPage": 100, "pagination": "true"},
+                headers={**UA, "Referer": f"https://finance.daum.net/quotes/A{code}"})
+        if r.status_code != 200:
+            raise RuntimeError(f"HTTP {r.status_code}")
+        rows = r.json().get("data") or []
+        for x in rows:
+            out[x["date"][:10]] = [x.get(k) for k in ("openingPrice", "highPrice", "lowPrice", "tradePrice", "accTradeVolume")]
+        if not rows or min(out) <= first:
+            break
+        time.sleep(0.2)
+    if not out:
+        raise RuntimeError("빈 응답")
+    return dict(sorted((d, v) for d, v in out.items() if d >= first))
+
+
+def second(sym, ccy, rows):
+    """다른 출처의 봉. 실패해도 수집은 계속하고 까닭만 남긴다"""
+    if ccy != "KRW" or not rows:
+        return {}
+    why = ""
+    for _ in range(2):
+        try:
+            got, last = second_krw(sym, rows[0][0]), rows[-1][0]
+            return {"chk": {"src": "daum", "got": utc(time.time()), "rows": {d: v for d, v in got.items() if d <= last}}}
+        except Exception as e:
+            why = f"{type(e).__name__} {str(e)[:80]}"
+            time.sleep(1)
+    print(f"대조 자료 없음 {sym} {why}", file=sys.stderr)
+    return {"chk": {"src": "daum", "got": utc(time.time()), "err": why}}
+
+
 def fx_yahoo():
     """원/달러 환율. 봉의 종가가 실제로는 앞 평일 끝의 값이라 history.py 와 같은 규칙으로 옮긴다."""
     from pullback.history import unlag
@@ -238,7 +274,7 @@ def main():
                 "div": None if more["div"] is None else {d: a for d, a in more["div"].items() if d >= rows[0][0]},
                 "split": None if more["split"] is None else {d: a for d, a in more["split"].items() if d >= rows[0][0]},
                 "fill": cut(more["fill"]), "novol": [d for d in more["novol"] if rows[0][0] <= d <= rows[-1][0]],
-                "got": now, "pxAt": utc(more["at"]), "born": more["born"],
+                "got": now, "pxAt": utc(more["at"]), "born": more["born"], **second(sym, ccy, rows),
             }
             if len(rows) < len(got):            # 장이 열려 있어 버린 봉. 확정 종가와 섞지 않는다
                 out["tickers"][doc_id]["live"] = {"d": got[-1][0], "px": got[-1][3], "at": more["at"]}
