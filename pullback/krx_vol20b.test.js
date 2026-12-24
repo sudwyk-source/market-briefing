@@ -1,7 +1,8 @@
 // node pullback/krx_vol20b.test.js   두 번째 독립 검증을 세는 법의 시험. 고른 종목과 날짜가 계획(VOL20B.md)과 같은지, 세는 셈이 맞는지 본다
 const B = require('./krx_vol20b.js'), { open } = require('./krx_vol20.js'), fs = require('fs'), path = require('path'), assert = require('assert'), { execFileSync } = require('child_process'); let n = 0; const test = (name, f) => { try { f(); n++; } catch (e) { console.error('실패: ' + name); throw e; } };
-const PLAN = fs.readFileSync(path.join(__dirname, 'VOL20B.md'), 'utf8'), V20 = require('../data/history/VOL20.json');
-test('종목은 계획에 적은 20개이고 이미 본 22종목과 겹치지 않는다', () => {
+const PLAN = fs.readFileSync(path.join(__dirname, 'VOL20B.md'), 'utf8'), FILE = path.join(__dirname, '../data/history/VOL20.json'), V20 = fs.existsSync(FILE) ? JSON.parse(fs.readFileSync(FILE)) : null;
+if (!V20) console.log('건너뜀: 종목이 순위표에서 나왔는가. 2026년 거래량은 별도 묶음(review-17_volume.zip)에 있다');
+else test('종목은 계획에 적은 20개이고 이미 본 22종목과 겹치지 않는다', () => {
   const py = `import sys, json; sys.path.insert(0, ${JSON.stringify(__dirname)}); import types\ntry:\n    import requests\nexcept ImportError:\n    sys.modules['requests'] = types.ModuleType('requests')\nimport krx_vol20b as b\nprint(json.dumps([p['code'] for p in b.choose(json.load(open(b.V.OUT, encoding='utf-8')))]))`, l = JSON.parse(execFileSync(process.platform === 'win32' ? 'py' : 'python3', ['-c', py], { encoding: 'utf8' })), seen = new Set(['000660', '005930', ...V20.pick.map(p => p.code)]);
   assert.strictEqual(new Set(l).size, 20); assert(l.every(c => !seen.has(c))); assert.deepStrictEqual(PLAN.match(/^\d{6} .*$/m)[0].split(', ').map(x => x.slice(0, 6)), l); const f = path.join(__dirname, '..', 'data', 'history', 'VOL20B.json'); if (fs.existsSync(f)) assert.deepStrictEqual(JSON.parse(fs.readFileSync(f)).pick.map(p => p.code), l);
 });
