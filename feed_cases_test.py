@@ -1,4 +1,4 @@
-# python3 feed_cases_test.py      9차부터 14차 검토까지 정한 시세 갱신 시험 42가지(T01-T42)와 사용자 기록이 바뀌지 않는 시험. 인터넷과 실제 저장소에 접속하지 않는 모의 시험이다
+# python3 feed_cases_test.py      9차부터 15차 검토까지 정한 시세 갱신 시험 43가지(T01-T43)와 사용자 기록이 바뀌지 않는 시험. 인터넷과 실제 저장소에 접속하지 않는 모의 시험이다
 import contextlib, copy, datetime as dt, io, json, os, sys, tempfile, types
 import market_days as M, ohlcv as O, pilot_feed as F
 
@@ -490,20 +490,22 @@ def t41():
         for x in src: div, ask, more, _ = F.events(div, ask, x, "2019-01-01", 1., "z", log if hist else ()); log += more
         return div, [(g["was"], g["now"]) for g in ask], log
     two, one = {a: .2, b: 3.}, {a: 3.2}
-    d, ask, log = run(two, one); assert (d, ask) == (one, []) and {"d": b, "was": 3., "now": 0, "at": "z", "to": [a]} in log, (d, ask, log)      # 합계가 같으면 합쳐진 것이다. 6.2 로 확정하지 않는다
-    assert run(two, one, one)[:2] == (one, []) and run(two, one, None)[:2] == (one, [])
-    d, ask, _ = run(two, {a: 3.1}); assert (d, ask) == ({}, [(two, {a: 3.1})])                                       # 합계가 다르면 묶어서 기다린다. 어느 쪽도 확정에 없다
+    W, X = ({}, [(two, one)]), ({}, [(one, two)])
+    # 15차 N02. 합계가 같아도 배당락일이 다르면 그 사이에 산 사람의 권리가 달라진다. 두 기록을 모두 남기고 확정하지 않는다
+    assert run(two, one)[:2] == W and run(two, one, one)[:2] == W and run(two, one, None)[:2] == W and run(two, one, {})[:2] == W, run(two, one)
+    d, ask, _ = run(two, {a: 3.1}); assert (d, ask) == ({}, [(two, {a: 3.1})])                                       # 합계가 다를 때도 같다. 어느 쪽도 확정에 없다
     assert run(two, {a: 3.1}, {a: 3.1})[:2] == ({}, [(two, {a: 3.1})]) and run(two, {a: 3.1}, None)[:2] == ({}, [(two, {a: 3.1})]) and run(two, {a: 3.1}, {})[:2] == ({}, [(two, {a: 3.1})])      # 다시 받거나 통째로 빠져도 그대로다
-    assert run(two, {a: 3.1}, {a: 3.15})[1] == [(two, {a: 3.15})] and run(two, {a: 3.1}, one)[:2] == (one, []) and run(two, {a: 3.1}, two)[:2] == (two, [])                                      # 또 고쳐지면 새 금액으로, 합계가 맞으면 합쳐진 것으로, 되돌아오면 푼다
-    assert run(one, two)[:2] == (two, []) and run(two, one, two)[:2] == (two, []) and run(two, one, two, one)[:2] == (one, [])      # 나뉘었다가 합쳐지기를 되풀이해도 두 번 세지 않는다
+    assert run(two, {a: 3.1}, {a: 3.15})[1] == [(two, {a: 3.15})] and run(two, {a: 3.1}, one)[:2] == W and run(two, {a: 3.1}, two)[:2] == (two, [])                                              # 또 고쳐지면 새 금액으로, 되돌아오면 푼다
+    # 한 건이 둘로 나뉘어 와도 같다. 전 기록으로 돌아오면 풀리고, 되풀이해도 두 번 세지 않는다
+    assert run(one, two)[:2] == X and run(one, two, two)[:2] == X and run(one, two, None)[:2] == X and run(one, two, one)[:2] == (one, []) and run(two, one, two)[:2] == (two, []) and run(two, one, two, one)[:2] == W, run(one, two)
+    assert run(one, two, {a: .2, "2020-01-13": 3.})[:2] == ({}, [(one, {a: .2, "2020-01-13": 3.})]) and run(one, {a: .2, b: 2.9})[:2] == ({}, [(one, {a: .2, b: 2.9})]) and run(one, two, {a: .2})[:2] == ({}, [(one, {a: .2})])
     assert run(two, {a: .25, b: 3.})[:2] == ({a: .25, b: 3.}, []) and run(two, {a: .2})[:2] == (two, []) and run(two, {a: .2}, two)[:2] == (two, [])      # 한 건만 금액 정정, 그냥 사라짐, 다시 나타남
-    d, ask, log = run(two, {a: 3.2, b: 3.}, one); assert (d, ask) == (one, []) and log[-1]["to"] == [a]                    # 금액이 먼저 늘고 며칠 뒤에 옆 배당이 사라져도 합쳐진 것으로 안다
+    assert run(two, {a: 3.2, b: 3.}, one)[:2] == W and run(two, {a: 3.2, b: 3.}, one, one)[:2] == W                         # 금액이 먼저 늘고 며칠 뒤에 옆 배당이 사라져도 처음 기록과 견줘 묶는다
     assert run(two, {a: 2., b: 3.}, {a: 2.})[:2] == ({a: 2., b: 3.}, [])                                                # 늘어난 만큼이 사라진 금액과 다르면 사라진 기록을 지우지 않는다
     assert run({a: .2, c: 3.}, one)[:2] == ({a: 3.2, c: 3.}, [])                                                        # 7일보다 먼 배당은 묶지 않는다
-    d, ask, _ = run(two, {a: 2., "2020-01-08": 1.}); assert (d, ask) == ({}, [(two, {a: 2., "2020-01-08": 1.})])           # 금액이 바뀌고 새 날짜도 오면 함께 묶는다
-    d, ask, _ = run(two, {a: 2.2, "2020-01-08": 1.}); assert (d, ask) == ({a: 2.2, "2020-01-08": 1.}, []), (d, ask)
-    s = Store(); s.t["px/A"][1].update({"div": {"2026-12-15": .2, "2026-12-17": 3.}}); q = bars(D1); q["div"] = {"2026-12-15": 3.2}; t = s.build(src(A=q))[0]["px/A"][0]; assert t["div"] == {"2026-12-15": 3.2} and "divAsk" not in t and t["divLog"][-1]["to"] == ["2026-12-15"]      # 저장까지
-    d, ask, log, _ = F.events({a: .2, b: 3.}, [], {a: 1.6}, "2019-01-01", 2., "z"); assert (d, ask) == ({a: 1.6}, [])       # 분할로 나눈 값끼리 견준다
+    for q in ({a: 2., "2020-01-08": 1.}, {a: 2.2, "2020-01-08": 1.}): assert run(two, q)[:2] == ({}, [(two, q)])           # 금액이 바뀌고 새 날짜도 오면 합계가 같든 다르든 함께 묶는다
+    s = Store(); s.t["px/A"][1].update({"div": {"2026-12-15": .2, "2026-12-17": 3.}}); q = bars(D1); q["div"] = {"2026-12-15": 3.2}; o, r = s.build(src(A=q)); t = o["px/A"][0]; assert t["div"] == {} and [(g["was"], g["now"]) for g in t["divAsk"]] == [({"2026-12-15": .2, "2026-12-17": 3.}, {"2026-12-15": 3.2})] and t["divSrc"] == {"2026-12-15": 3.2} and any("받을 배당이 달라질 수 있어" in x for x in r["note"])      # 저장까지
+    d, ask, log, _ = F.events({a: .2, b: 3.}, [], {a: 1.6}, "2019-01-01", 2., "z"); assert d == {} and [(g["was"], g["now"]) for g in ask] == [({a: .1, b: 1.5}, {a: 1.6})]       # 분할로 나눈 값끼리 견준다
 
 
 def t42():
@@ -547,6 +549,37 @@ def t42():
         O.get, O.time = keep
 
 
+def t43():
+    """승인받아 바로잡은 지난 종가는 다음 갱신에서 되돌아가지 않는다"""
+    old = bars(D0); i = old["d"].index("2026-12-14"); old["c"][i], old["o"][i], old["h"][i], old["l"][i] = 103., 100., 105., 99.; q = [100., 105., 99., 101.]
+    row = {"tk": "A", "d": "2026-12-14", "was": 103., "now": 101., "naver": q, "daum": [*q, 7.]}
+    P = {"A": {"data": copy.deepcopy(old), "version": 4}}; put_ = lambda **x: F.correct(copy.deepcopy(P), [row | x], "z")
+    out, done, held = put_(); new, ver = out["px/A"]; assert (len(done), held, ver) == (1, [], 4) and new["c"][i] == 101. and [k for k in new if new[k] != old.get(k)] == ["c", "cor", "fix"] and sum(a != b for a, b in zip(new["c"], old["c"])) == 1
+    assert new["fix"][-1] == {"d": "2026-12-14", "k": "c", "was": 103., "now": 101., "at": "z", "by": "cor"} and new["cor"][0]["src"] == {"naver": q, "daum": q}
+    for bad, word in (({"was": 102.}, "변경 전 값"), ({"d": "2026-12-13"}, "저장된 날이 없음"), ({"tk": "Z"}, "저장된 날이 없음"), ({"daum": [100., 105., 99., 102.]}, "서로 다름"), ({"now": 102.}, "승인받은 값"), ({"naver": None}, "온전하지"), ({"daum": []}, "온전하지"),
+                      ({"naver": [50., 52.5, 49.5, 101.], "daum": [50., 52.5, 49.5, 101.]}, "조정 기준")):
+        out, done, held = put_(**bad); assert not out and not done and word in held[0]["why"], (bad, held)
+    P["A"]["data"]["split"] = {"2026-12-18": 2.}; assert "액면분할" in put_()[2][0]["why"]; P["A"]["data"]["split"] = {}
+    ok = row | {"d": "2026-12-15", "was": old["c"][i + 1], "now": old["c"][i + 1] + .5}; ok["naver"] = ok["daum"] = [old[f][i + 1] for f in "ohl"] + [ok["now"]]
+    out, done, held = F.correct(copy.deepcopy(P), [row, row, ok | {"tk": "Z"}, ok], "z"); assert len(done) == 2 and [x["why"] for x in held] == ["이미 바로잡은 날임", "저장된 날이 없음"] and len(out["px/A"][0]["cor"]) == 2      # 한 건이 보류여도 나머지는 진행한다
+    # 출처가 틀린 값을 계속 준다. 갱신하고 또 갱신해도 바로잡은 값이다
+    def feed(c, had, **x):
+        b = bars(D1); j = b["d"].index("2026-12-14"); b["o"][j], b["h"][j], b["l"][j], b["c"][j] = 100., 105., 99., c; b.update(x); o, r, _ = one(b, copy.deepcopy(had)); return o, r, j
+    o, r, j = feed(103., new); assert o["c"][j] == 101. and o["cor"] == new["cor"] and o["fix"] == new["fix"] and r["ok"] and "note" not in r and o["d"][-1] == D1
+    p, r, j = feed(103., o); assert p is None and r["same"] == 1                                        # 달라진 것이 없으면 새로 저장하지 않는다
+    # 출처가 스스로 고쳤다 / 제3의 값을 준다 / 빈 값을 준다
+    p, r, j = feed(101., new); assert p["c"][j] == 101. and p["cor"][0]["same"] and p["fix"] == new["fix"] and "note" not in r
+    z, r, j = feed(103., p); assert z is None                                                           # 고쳤다가 다시 틀려도 그대로다
+    p, r, j = feed(102., new); assert p["c"][j] == 101. and p["cor"][0]["odd"]["px"] == 102. and any("102을 새로 줌" in x for x in r["note"]), r
+    z, r, j = feed(102., p); assert z is None and "note" not in r                                       # 같은 값은 한 번만 알린다
+    p, r, j = feed(None, new); assert p is None and "가격이 비었거나" in r["miss"]["A"]
+    # 바로잡지 않은 종목은 종전과 같다
+    p, r, j = feed(103., old); assert p["c"][j] == 103. and "cor" not in p
+    # 액면분할로 지난 값이 모두 나뉘면 바로잡은 값도 함께 나눈다
+    half = lambda b: b | {f: [x / 2 for x in b[f]] for f in "ohlc"} | {"v": [x * 2 for x in b["v"]]}
+    b = bars(D1); j = b["d"].index("2026-12-14"); b["o"][j], b["h"][j], b["l"][j], b["c"][j] = 100., 105., 99., 103.; p, r, _ = one(half(b) | {"split": {D1: 2.}}, copy.deepcopy(new)); assert p["c"][j] == 50.5 and (p["cor"][0]["was"], p["cor"][0]["now"]) == (51.5, 50.5), r
+
+
 def extra():
     assert M.expiring(at("2027-11-01T00:00:00+00:00")) is None and M.expiring(at("2027-11-01T00:00:00+00:00") + dt.timedelta(days=1)) == {"to": "2027-12-31", "left": 59} and M.expiring(at("2027-10-31T00:00:00+00:00")) is None or M.WARN == 60 and M.expiring(at("2027-11-01T00:00:00+00:00")) == {"to": "2027-12-31", "left": 60}
     assert all(cal["checked"][c]["on"] and cal["checked"][c]["src"] for c in M.ZONE)
@@ -555,6 +588,6 @@ def extra():
     x = fx(); x["c"][60] = 1306.; o, r = Store().build(src(fx=x)); assert o["meta/app"][0]["fxRun"]["fix"] == [{"d": x["d"][60], "was": 1300., "now": 1306.}]        # 바뀐 지난 환율도 남긴다
 
 
-for no, name, f in (("T01", "정상 거래일 오후 1시 가격을 마감 후 수신", t01), ("T02", "미국 조기 폐장일 오후 1시 가격", t02), ("T03", "국내 수능일 오후 3시 40분", t03), ("T04", "확정 대기시간 이전 생성 자료 재사용", t04), ("T05", "기존 120일 자료가 10일로 감소", t05), ("T06", "거래량 음수", t06), ("T07", "거래량 0", t07), ("T08", "시가가 고가보다 높음", t08), ("T09", "저가가 고가보다 높음", t09), ("T10", "존재하지 않는 날짜", t10), ("T11", "환율 미래 날짜", t11), ("T12", "환율 중복과 역순", t12), ("T13", "비정상적인 환율 급변", t13), ("T14", "종목 전체 실패와 환율 변경 동시 발생", t14), ("T15", "신규 관심 종목 수집 실패", t15), ("T16", "기존 배당이 빈 객체로 변경", t16), ("T17", "실제 액면분할과 가격 단위 오류", t17), ("T18", "갱신 중 다른 기기의 자료 변경", t18), ("T19", "일부 종목만 저장 성공", t19), ("T20", "확정 종가의 사후 정정", t20), ("T21", "현재보다 미래인 수집 시각", t21), ("T22", "장중 가격이 fill에 들어 있고 수집 시각만 정상", t22), ("T23", "기존 정상 시가가 None으로 변경", t23), ("T24", "마지막 날 이전 거래량 0과 가격 변동", t24), ("T25", "시가 누락과 거래량 0", t25), ("T26", "신규 종목 10일치, 상장일 없음", t26), ("T27", "잘못된 환율로 저장 실패 후 재시도", t27), ("T28", "환율과 가격 정정의 정확히 1%, 5% 경계", t28), ("T29", "7일 간격의 서로 다른 배당", t29), ("T30", "대체 종가 저장 후 같은 날 정식 종가 도착", t30), ("T31", "마감 이후 9분 59초, 10분, 10분 1초", t31), ("T32", "보관 기간 안에 액면분할 두 번 발생", t32), ("T33", "가격 정정 이력 50개 초과", t33), ("T34", "단일 종목이 저장 가능한 최대 용량 초과", t34), ("T35", "여러 거래일 수집 중단 후 재개", t35), ("T36", "서머타임 전환 주간 예약 실행", t36), ("T37", "빠진 시가와 거래량은 최근 3거래일만 이음", t37), ("T38", "정정인지 다른 배당인지 알 수 없는 배당", t38), ("T39", "날짜와 금액이 이어서 바뀌는 배당", t39), ("T40", "봉의 범위는 저장 자릿수까지만 봐줌", t40), ("T41", "합쳐지거나 나뉜 배당을 두 번 세지 않음", t41), ("T42", "국내 새 종가를 다른 출처와 견주어 표시만 함", t42), ("달력", "달력 만료 알림, 미뤄진 저장, 바뀐 환율의 기록", extra), ("추가", "시세 갱신이 매매 · 입출금 · 점검 · 관심 · 설정 기록을 바꾸지 않음", own)):
+for no, name, f in (("T01", "정상 거래일 오후 1시 가격을 마감 후 수신", t01), ("T02", "미국 조기 폐장일 오후 1시 가격", t02), ("T03", "국내 수능일 오후 3시 40분", t03), ("T04", "확정 대기시간 이전 생성 자료 재사용", t04), ("T05", "기존 120일 자료가 10일로 감소", t05), ("T06", "거래량 음수", t06), ("T07", "거래량 0", t07), ("T08", "시가가 고가보다 높음", t08), ("T09", "저가가 고가보다 높음", t09), ("T10", "존재하지 않는 날짜", t10), ("T11", "환율 미래 날짜", t11), ("T12", "환율 중복과 역순", t12), ("T13", "비정상적인 환율 급변", t13), ("T14", "종목 전체 실패와 환율 변경 동시 발생", t14), ("T15", "신규 관심 종목 수집 실패", t15), ("T16", "기존 배당이 빈 객체로 변경", t16), ("T17", "실제 액면분할과 가격 단위 오류", t17), ("T18", "갱신 중 다른 기기의 자료 변경", t18), ("T19", "일부 종목만 저장 성공", t19), ("T20", "확정 종가의 사후 정정", t20), ("T21", "현재보다 미래인 수집 시각", t21), ("T22", "장중 가격이 fill에 들어 있고 수집 시각만 정상", t22), ("T23", "기존 정상 시가가 None으로 변경", t23), ("T24", "마지막 날 이전 거래량 0과 가격 변동", t24), ("T25", "시가 누락과 거래량 0", t25), ("T26", "신규 종목 10일치, 상장일 없음", t26), ("T27", "잘못된 환율로 저장 실패 후 재시도", t27), ("T28", "환율과 가격 정정의 정확히 1%, 5% 경계", t28), ("T29", "7일 간격의 서로 다른 배당", t29), ("T30", "대체 종가 저장 후 같은 날 정식 종가 도착", t30), ("T31", "마감 이후 9분 59초, 10분, 10분 1초", t31), ("T32", "보관 기간 안에 액면분할 두 번 발생", t32), ("T33", "가격 정정 이력 50개 초과", t33), ("T34", "단일 종목이 저장 가능한 최대 용량 초과", t34), ("T35", "여러 거래일 수집 중단 후 재개", t35), ("T36", "서머타임 전환 주간 예약 실행", t36), ("T37", "빠진 시가와 거래량은 최근 3거래일만 이음", t37), ("T38", "정정인지 다른 배당인지 알 수 없는 배당", t38), ("T39", "날짜와 금액이 이어서 바뀌는 배당", t39), ("T40", "봉의 범위는 저장 자릿수까지만 봐줌", t40), ("T41", "합쳐지거나 나뉜 배당을 두 번 세거나 저절로 확정하지 않음", t41), ("T42", "국내 새 종가를 다른 출처와 견주어 표시만 함", t42), ("T43", "승인받아 바로잡은 지난 종가가 다음 갱신에서 되돌아가지 않음", t43), ("달력", "달력 만료 알림, 미뤄진 저장, 바뀐 환율의 기록", extra), ("추가", "시세 갱신이 매매 · 입출금 · 점검 · 관심 · 설정 기록을 바꾸지 않음", own)):
     case(no, name, f)
 print(f"시세 갱신 모의 시험 {len(done)}개 모두 통과")

@@ -6,6 +6,7 @@
   python3 pilot_feed.py build   KRW --meta M --px P --file F --out D    확인을 통과한 종목만 D 에 쓰고 저장할 목록을 보인다
   python3 pilot_feed.py build   KRW --meta M --px P --failed "이유" --out D   실패했다는 표시만 만든다. 시세는 그대로 둔다
   python3 pilot_feed.py verify  KRW --meta M --px P --out D     저장된 값이 만든 파일과 같은지 본다
+  python3 pilot_feed.py correct KRW --meta M --px P --file C --out D    사용자가 승인한 지난 종가 정정(C)을 확인해 저장할 파일을 만든다. 두 출처와 저장된 값이 모두 맞는 건만 바꾸고 나머지는 까닭과 함께 보류한다
 
 M 과 P 는 저장소에서 받은 파일이다. 한 줄에 {id, data, version} 하나씩 들어 있다.
 확정 종가만 다룬다. 마감 뒤 대기 시간이 지나기 전에 받은 자료나 확인을 통과하지 못한 종목은 받지 않고, 전에 받은 정상 자료를 그대로 둔다.
@@ -21,7 +22,9 @@ px 와 meta 에만 쓴다. 사용자의 기록(trades, flows, holds, plans, sett
   div     확정 배당 {배당락일: 1주당 금액}. 수익 계산에는 이것만 쓴다
   divSrc  이번에 출처가 준 배당 기록 그대로. 확정 배당이나 확인 대기 배당과 다를 때만 남긴다
   divAsk  확인 대기 배당 [{was {전에 받았지만 사라진 것}, now {가까운 날에 새로 온 것}, at 처음 본 시각}]. 같은 배당의 정정인지 다른 배당인지 알 수 없어 확정에 넣지 않는다
-  divLog  배당 금액이 바뀐 이력 [{d, was, now, at}]. now 가 0 이고 to 가 있으면 그 날짜의 배당에 합쳐진 것이다
+  divLog  배당 금액이 바뀐 이력 [{d, was, now, at}]. now 가 0 이고 to 가 있으면 그 날짜의 배당에 합쳐진 것이다(14차까지의 기록. 15차부터는 합치지 않고 divAsk 에 둔다)
+  cor     사용자가 승인해 바로잡은 지난 종가 [{d, was 출처의 값, now 바로잡은 값, at 바로잡은 시각, src 확인한 두 출처의 시가 · 고가 · 저가 · 종가}]
+          다음 갱신 때 출처가 틀린 값을 또 줘도 now 를 지킨다. 출처가 now 로 고치면 same 에, 제3의 값을 주면 odd 에 적는다. 제3의 값이 와도 승인받은 값을 지키고 안내한다
   chk     국내 종목만. 같은 날의 시가 · 고가 · 저가 · 종가와 거래량을 다른 출처(다음 금융)와 견준 결과. 표시만 하고 값은 바꾸지 않는다
           {src 출처, at 마지막으로 견준 시각, day 견준 마지막 날, n 견준 날 수, off [{d, k 칸, px 저장한 값, other 다른 출처의 값, seen 처음 본 시각}], none 다른 출처에 봉이 없는 날, gone 다르던 것이 같아진 이력, err 이번에 받지 못한 까닭, errAt}
 meta/app 의 runs 에는 시장별 결과, fxRun 에는 환율의 결과를 따로 적는다.
@@ -342,6 +345,24 @@ def patch(new, old, at=None, cal=None):
                     new["novol"] = [x for x in new["novol"] if x != d]
     if kept:
         new["kept"] = kept
+    # 사용자가 승인해 바로잡은 종가를 지킨다. 출처는 고치기 전의 값을 계속 주므로 여기서 막지 않으면 다음 갱신에 되돌아간다
+    cor = []
+    for x in old.get("cor") or []:
+        if x["d"] not in new["d"]:
+            continue                                  # 보관하는 기간을 지났다. 빠진 날이면 why_not 이 받지 않는다
+        i, tol = new["d"].index(x["d"]), max(.011, x["now"] / k * 1e-4 if k != 1 else 0)
+        x = {**x, "was": to("c", x["was"]), "now": to("c", x["now"])}
+        c = new["c"][i]
+        if not num(c):
+            continue                                  # 빈 값은 채우지 않는다. why_not 이 받지 않는다
+        if abs(c - x["now"]) <= tol:
+            x = {q: v for q, v in x.items() if q != "odd"} | {"same": x.get("same") or at}
+        elif abs(c - x["was"]) > tol and (x.get("odd") or {}).get("px") != c:
+            x["odd"] = {"px": c, "at": at}
+        new["c"][i] = x["now"]
+        cor.append(x)
+    if cor:
+        new["cor"] = cor
     return new
 
 
@@ -357,13 +378,13 @@ def events(old, ask, new, first, k=1., at=None, hist=()):
     출처가 배당의 고유번호를 주지 않아 날짜와 금액으로만 견준다. 전에 받은 배당이 사라지고 가까운 날에 새 배당이 오면 정정인지 다른 배당인지 알 수 없다.
     그때는 두 기록을 모두 남기되 확정에는 넣지 않는다. 출처가 둘 다 주거나 전 기록으로 되돌리면 저절로 풀린다.
     날짜가 이어서 여러 번 바뀌어도(1월 6일 → 10일 → 14일) 확인 대기 묶음의 사라진 기록 모두와 견주므로 뒤의 것이 새 배당으로 확정되지 않는다.
-    한 날의 금액이 바뀌면서 가까운 날의 배당이 사라지면(정기 배당과 특별 배당을 한 날에 합쳐 주는 경우) 둘을 따로 확정하지 않는다. 합계가 전과 같으면 합친 것으로 보고 출처의 기록만 남긴다.
-    다르면 묶어서 확인 대기로 둔다. 이 묶음(mix)은 was 와 now 에 같은 날짜가 다른 금액으로 들어 있다"""
+    한 날의 금액이 바뀌면서 가까운 날의 배당이 사라지거나(합쳐짐) 금액이 줄면서 가까운 날에 새 배당이 오면(나뉨) 합계가 전과 같아도 묶어서 확인 대기로 둔다.
+    배당락일이 달라지면 그 사이에 사거나 판 사람의 받을 배당이 달라지는데, 여기는 시세만 다루어 매매를 모르기 때문이다. 결과가 같은지는 매매를 아는 화면(logic.js divs)이 정한다.
+    이 묶음(mix)은 was 와 now 에 같은 날짜가 다른 금액으로 들어 있다"""
     div = lambda x: {d: round(v / k, 6) for d, v in (x or {}).items()}
     # 같은 날 금액이 조금이라도 바뀌면 이력에 남긴다. 분할로 다시 나눈 값은 출처의 반올림과 다를 수 있어 0.5%까지는 같은 것으로 본다
     alike, note, log = lambda a, b: abs(a - b) <= (max(a, b) * .005 if k != 1 else 0) + 1e-6, [], []
     old, src = {d: x for d, x in div(old).items() if d >= first}, new or {}
-    was0 = dict(old)
     # org 는 묶음 가운데 전에 확정이었던 배당의 날짜다. 날짜가 여러 번 옮겨지면 was 에는 잠깐 왔다 사라진 기록도 들어가므로 따로 적는다
     asks = [{"was": div(g["was"]), "now": div(g["now"]), "org": list(g.get("org") or g["was"]), "at": g["at"]} for g in ask or [] if max([*g["was"], *g["now"]]) >= first]
     if new is None:
@@ -375,34 +396,22 @@ def events(old, ask, new, first, k=1., at=None, hist=()):
             log.append({"d": d, "was": a, "now": src[d], "at": at})
             note.append(f"{d} 배당 금액 정정 {a:g} → {src[d]:g}")
     groups, free = [], {d: x for d, x in src.items() if d not in old}
-    total = lambda *m: round(sum(sum(x.values()) for x in m), 6)
-
-    def joined(was, now):
-        """합쳐진 것으로 정한다. 사라진 기록은 금액 0 으로 이력에 남기고 어느 날로 들어갔는지(to) 적는다"""
-        to = sorted(now)
-        for d, a in sorted(was.items()):
-            if d not in now:
-                log.append({"d": d, "was": a, "now": 0, "at": at, "to": to})
-        note.append(f"{say(was)}이 {say(now)}로 합쳐짐. 합계가 같아 새 기록만 남김")
-    for g in [g for g in asks if set(g["was"]) & set(g["now"])]:       # 금액이 바뀐 날과 사라진 날을 함께 묶어 둔 것
-        gone = {d for d in g["was"] if d not in g["now"]}
-        if gone <= set(src):                                           # 사라졌던 배당이 다시 왔다. 출처가 나란히 주면 서로 다른 배당이다
-            note.append(f"{', '.join(sorted(gone))} 배당이 다시 와서 확인 대기를 풂")
-            old.update({d: src[d] for d in {**g["was"], **g["now"]} if d in src})
+    for g in [g for g in asks if set(g["was"]) & set(g["now"])]:       # 금액이 바뀐 날과 사라진(또는 새로 온) 날을 함께 묶어 둔 것
+        gone, here = {d for d in g["was"] if d not in g["now"]}, {d: src[d] for d in {**g["was"], **g["now"]} if d in src}
+        if gone and gone <= set(src) or set(here) == set(g["was"]) and all(alike(x, g["was"][d]) for d, x in here.items()):
+            # 사라졌던 배당이 다시 왔다. 출처가 나란히 주면 서로 다른 배당이다. 나뉘었던 것이 전 기록으로 돌아온 것도 푼다
+            note.append(f"{', '.join(sorted(gone or g['was']))} 배당이 다시 와서 확인 대기를 풂")
+            old.update(here)
+            free = {d: x for d, x in free.items() if d not in here}
             continue
         now = {d: src[d] for d in g["now"] if d in src}
-        now.update({e: v for e, v in free.items() if e not in g["was"] and e not in g["now"] and any(apart(d, e) <= NEAR for d in gone - set(src))})
+        now.update({e: v for e, v in free.items() if e not in g["was"] and e not in g["now"] and any(apart(d, e) <= NEAR for d in (gone | set(g["now"])) - set(src))})
         now.update({d: src[d] for d in gone if d in src})
         for d, x in now.items():
             if d in g["now"]:
                 change(d, g["now"][d])
-        if now and alike(total(now), total(g["was"])) and set(g["was"]) - set(now):
-            joined(g["was"], now)
-            old.update(now)
-            free = {d: x for d, x in free.items() if d not in now}
-        else:
-            groups.append({**g, "now": now or g["now"]})
-            free = {d: x for d, x in free.items() if d not in now}
+        groups.append({**g, "now": now or g["now"]})
+        free = {d: x for d, x in free.items() if d not in now}
     for g in [g for g in asks if not set(g["was"]) & set(g["now"])]:
         old.update({d: src[d] for d in g["org"] if d in src})       # 사라졌던 확정 배당이 다시 왔다. 출처가 주는 것이 맞다
         org = [d for d in g["org"] if d not in src]
@@ -434,26 +443,30 @@ def events(old, ask, new, first, k=1., at=None, hist=()):
             for e in near:
                 change(e, old[e])
                 moved.pop(e)
-            if alike(total(now), total(was)):
-                joined(was, now)
-                for e in was:
-                    old.pop(e)
-                old.update(now)
-            else:
-                groups.append({"was": was, "now": now, "org": sorted(was), "at": at})
-                note.append(f"{say(was)}이 {say(now)}로 바뀜. 합쳐진 것인지 하나만 고쳐진 것인지 알 수 없어 확인 대기로 둠")
-                for e in was:
-                    old.pop(e)
+            groups.append({"was": was, "now": now, "org": sorted(was), "at": at})
+            note.append(f"{say(was)}이 {say(now)}로 바뀜. 배당락일에 따라 받을 배당이 달라질 수 있어 확인 대기로 둠")
+            for e in was:
+                old.pop(e)
             free = {e: v for e, v in free.items() if e not in now}
+    for d in sorted(d for d, x in old.items() if d in src and src[d] < x and not alike(src[d], x)):      # 금액이 줄고 가까운 날에 새 배당이 왔다. 한 건이 나뉘어 온 것일 수 있다
+        part = {e: v for e, v in free.items() if e not in old and apart(d, e) <= NEAR}
+        if part:
+            change(d, old[d])
+            groups.append({"was": {d: old.pop(d)}, "now": {d: src[d], **part}, "org": [d], "at": at})
+            note.append(f"{say(groups[-1]['was'])}이 {say(groups[-1]['now'])}로 나뉨. 배당락일에 따라 받을 배당이 달라질 수 있어 확인 대기로 둠")
+            free = {e: v for e, v in free.items() if e not in part}
     for d, x in sorted(old.items()):
+        if d not in old:
+            continue
         # 금액이 먼저 늘고 며칠 뒤에 옆의 배당이 사라졌다. 늘어난 만큼이 사라진 금액과 같으면 그때 합쳐진 것이다
-        into = [] if d in src else [q["d"] for q in hist if q["d"] in src and q["d"] in old and q["d"] != d and apart(d, q["d"]) <= NEAR and alike(q["now"] / k, src[q["d"]]) and alike((q["now"] - q["was"]) / k, x)]
+        into = [] if d in src else [q for q in hist if q["d"] in src and q["d"] in old and q["d"] != d and apart(d, q["d"]) <= NEAR and alike(q["now"] / k, src[q["d"]]) and alike((q["now"] - q["was"]) / k, x)]
         if d in src:
             change(d, x)
             old[d] = src[d]
         elif into:
-            log.append({"d": d, "was": x, "now": 0, "at": at, "to": into[-1:]})
-            note.append(f"{d} 배당 {x:g}이 {into[-1]} 배당에 합쳐짐. 앞서 늘어난 금액과 같아 새 기록만 남김")
+            e = into[-1]["d"]
+            groups.append({"was": {d: x, e: round(into[-1]["was"] / k, 6)}, "now": {e: src[e]}, "org": sorted([d, e]), "at": at})
+            note.append(f"{d} 배당 {x:g}이 앞서 금액이 늘어난 {e} 배당에 합쳐진 것으로 보임. 배당락일에 따라 받을 배당이 달라질 수 있어 확인 대기로 둠")
             old.pop(d)
         else:
             near = {e: v for e, v in free.items() if e not in old and apart(d, e) <= NEAR}
@@ -469,10 +482,6 @@ def events(old, ask, new, first, k=1., at=None, hist=()):
     out = [trim(g) for g in out]
     held = {d for g in out for d in [*g["was"], *g["now"]]}
     sure = {d: x for d, x in {**old, **free}.items() if d not in held}
-    for d, a in was0.items():                                       # 한 건이 나뉘어 온 것. 출처가 나란히 주므로 둘 다 확정이고, 까닭만 남긴다
-        part = {e: v for e, v in sure.items() if e not in was0 and apart(d, e) <= NEAR}
-        if d in sure and part and sure[d] < a and alike(sure[d] + sum(part.values()), a):
-            note.append(f"{d} 배당 {a:g}이 {say({d: sure[d], **part})}로 나뉨. 합계는 같음")
     return dict(sorted(sure.items())), sorted(out, key=lambda g: min(g["was"])), log, note
 
 
@@ -636,6 +645,7 @@ def build(ccy, meta_doc, px, src, due, now, failed=None):
                 elif chk["day"] != new["d"][-1]:
                     more.append(f"{new['d'][-1]} 봉이 다른 출처에 아직 없어 견주지 못함")
                 more += [f"{x['d']} {NAME[x['k']]} 다른 출처와 다름 (저장 {x['px']:g}, 다음 {x['other']:g}). 값은 바꾸지 않음" for x in chk.get("off", []) if x["seen"] == at and not chk.get("err")][-6:]
+            more += [f"{x['d']} 종가는 승인받아 {x['now']:g}로 바로잡은 값인데 출처가 {x['odd']['px']:g}을 새로 줌. 바로잡은 값을 지킴. 사람이 확인해야 함" for x in new.get("cor") or [] if (x.get("odd") or {}).get("at") == at]
             if old and core(new) == core(old):
                 same.append(k)                        # 앞선 실행이나 다른 기기가 이미 저장했다
                 continue
@@ -691,6 +701,35 @@ def build(ccy, meta_doc, px, src, due, now, failed=None):
         meta["tradingDay"] = max([run["day"]] + [r["data"]["d"][-1] for r in px.values()])
     out["meta/app"] = (meta, meta_doc["version"])
     return out, run
+
+
+def correct(px, rows, at):
+    """승인받은 지난 종가 정정. rows [{tk, d, was, now, naver [시, 고, 저, 종], daum [...]}]. 돌려주는 값: 저장할 것, 바꾼 목록, 보류한 목록
+    종가 한 칸만 바꾼다. 하나라도 맞지 않는 건은 그 건만 보류한다"""
+    out, done, held = {}, [], []
+    for x in rows:
+        k, d, a, b = x["tk"], x["d"], x.get("naver"), x.get("daum")
+        t = out[f"px/{k}"][0] if f"px/{k}" in out else (px.get(k) or {}).get("data")
+        i = t["d"].index(d) if t and d in t["d"] else None
+        ok = lambda v: isinstance(v, list) and len(v) >= 4 and all(num(q) for q in v[:4])
+        why = ("저장된 날이 없음" if i is None else
+               "이미 바로잡은 날임" if any(q["d"] == d for q in t.get("cor") or []) else
+               f"저장된 종가 {t['c'][i]:g}이 변경 전 값 {x['was']:g}과 다름" if t["c"][i] != x["was"] else
+               "두 출처의 값이 온전하지 않음" if not ok(a) or not ok(b) else
+               "두 출처가 서로 다름" if a[:4] != b[:4] else
+               f"두 출처의 종가 {a[3]:g}이 승인받은 값 {x['now']:g}과 다름" if a[3] != x["now"] else
+               "시가 · 고가 · 저가가 출처와 달라 가격 조정 기준이 같은지 알 수 없음" if [t[f][i] for f in "ohl"] != a[:3] else
+               "그날 뒤에 액면분할이 있어 가격 조정 기준을 다시 봐야 함" if any(q > d for q in t.get("split") or {}) else
+               "종가가 고가와 저가를 벗어남" if not t["l"][i] <= x["now"] <= t["h"][i] else None)
+        if why:
+            held.append({"tk": k, "d": d, "why": why})
+            continue
+        t = {**t, "c": [*t["c"][:i], x["now"], *t["c"][i + 1:]],
+             "cor": sorted([*(t.get("cor") or []), {"d": d, "was": x["was"], "now": x["now"], "at": at, "src": {"naver": a[:4], "daum": b[:4]}}], key=lambda q: q["d"]),
+             "fix": [*(t.get("fix") or []), {"d": d, "k": "c", "was": x["was"], "now": x["now"], "at": at, "by": "cor"}][-LOG:]}
+        out[f"px/{k}"] = (t, px[k]["version"])
+        done.append({"tk": k, "d": d, "was": x["was"], "now": x["now"]})
+    return out, done, held
 
 
 def gh(*a, raw=False):
@@ -806,7 +845,7 @@ def note_path(ccy):
 
 def main(argv=None):
     p = argparse.ArgumentParser()
-    p.add_argument("cmd", choices=["need", "collect", "build", "verify"])
+    p.add_argument("cmd", choices=["need", "collect", "build", "verify", "correct"])
     p.add_argument("ccy", choices=[*ZONE])
     for k in ("meta", "px", "file", "out", "failed"):
         p.add_argument("--" + k)
@@ -841,12 +880,16 @@ def main(argv=None):
             print(f"시장 달력이 {expiring(now)['to']}에 끝남. {expiring(now)['left']}일 남음. data/closed-days.json 을 늘려야 함")
         return 0
     a.out = out_dir(a.out, a.ccy)
-    if a.cmd == "build":
+    if a.cmd in ("build", "correct"):
         src = None
         if not a.failed:
             with open(a.file, encoding="utf-8") as f:
                 src = json.load(f)
-        out, run = build(a.ccy, meta, px, src, due, now, a.failed)
+        if a.cmd == "correct":
+            out, done, held = correct(px, src, now.isoformat(timespec="seconds"))
+            run = {"바꿈": done, "보류": held}
+        else:
+            out, run = build(a.ccy, meta, px, src, due, now, a.failed)
         os.makedirs(a.out, exist_ok=True)
         files = []
         for path, (data, ver) in out.items():
