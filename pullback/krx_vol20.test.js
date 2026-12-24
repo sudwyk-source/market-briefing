@@ -34,7 +34,9 @@ assert BASE == ${JSON.stringify(BASE)}
 print("ok")`; assert.strictEqual(execFileSync(process.platform === 'win32' ? 'py' : 'python3', ['-c', py], { encoding: 'utf8' }).trim(), 'ok');
 });
 // 규칙을 고치는 데 쓴 820건. 새 규칙의 검증이 아니라, 고친 것이 무엇을 바꾸는지 지키는 회귀시험이다. 네이버와 다음만 보고 정하던 127건 가운데 120건은 제3출처가 확인했고 7건은 자격이 있는 제3출처가 없어 미룬다
-test('첫 검증의 820건 회귀. 정함 738건, 미룸 82건이고 제3출처 없이 정한 것은 없다', () => {
+const FILE = require('path').join(__dirname, '../data/history/VOL20.json');
+if (!require('fs').existsSync(FILE)) console.log('건너뜀: 820건 회귀. 2026년 거래량은 별도 묶음(review-17_volume.zip)에 있다');
+else test('첫 검증의 820건 회귀. 정함 738건, 미룸 82건이고 제3출처 없이 정한 것은 없다', () => {
   const V20 = require('../data/history/VOL20.json'), R = require('./krx_vol20.js').all(V20, null), s = sum(R); assert.deepStrictEqual([s.대상, s.정함, s.미룸, s.같음, s.등급], [820, 738, 82, 127, { exact: 738, pending: 82 }]); assert.deepStrictEqual([s.집단.A, s.까닭, s.정확도], [{ n: 127, 정함: 120, 미룸: 7 }, { '자격이 있는 제3출처가 없음': 82 }, '미상']); assert(Object.values(R).every(r => r.rows.every(q => q.state !== 'fix' || !r.unfit)));
 });
 console.log(`거래량 독립 검증 시험 ${n}개 모두 통과`);
