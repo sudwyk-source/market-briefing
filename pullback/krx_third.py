@@ -29,22 +29,11 @@ def toss(code, a, b):
     return {x["dt"][:10]: [num(x["volume"]), num(x["close"])] for x in j["result"]["candles"]}
 
 
-def paxnet(code, a, b):
-    """팍스넷 일별 시세표"""
-    out = {}
-    for p in range(1, 40):
-        t = ask("https://www.paxnet.co.kr/stock/analysis/ajax/dailyPrice", params={"abbrSymbol": code, "currentPageNo": p}).text
-        for m in re.finditer(r"(\d{4})[./-](\d\d)[./-](\d\d)(.*?)</tr>", t, re.S):
-            out["-".join(m.groups()[:3])] = [num(x) for x in re.findall(r">\s*([\d,]+)\s*<", m[4])][-2:]
-        if not out or min(out) < a:
-            break
-    return out
-
-
-def hankyung(code, a, b):
-    """한국경제 증권의 일별 시세"""
-    t = ask(f"https://markets.hankyung.com/stock/{code}/daily").text
-    raise RuntimeError("표를 찾지 못함 " + re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", t))[:200])
+def stockanalysis(code, a, b):
+    """StockAnalysis 의 일별 시세. 로그인 없이 보는 화면이 쓰는 값"""
+    j = ask(f"https://stockanalysis.com/api/symbol/a/KRX-{code}/history", params={"range": "1Y", "period": "Daily"}).json()
+    j = j.get("data", j)
+    return {x["t"][:10]: [num(x["v"]), num(x["c"])] for x in (j.get("data", j) if isinstance(j, dict) else j)}
 
 
 def krx(code, a, b):
@@ -62,7 +51,11 @@ def yahoo(code, a, b):
 
 
 def main():
-    out = {"at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), "cols": ["v", "c"], "tickers": {}}
+    out = {"at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), "cols": ["v", "c"], "tickers": {}, "past": []}
+    old = os.path.join(DIR, "KRXTHIRD.json")
+    if os.path.exists(old):      # 앞서 확인한 결과도 남긴다
+        o = J("KRXTHIRD.json")
+        out["past"] = o.pop("past", []) + [o]
     for code, rows in J("filled", "ODD.json")["volBad"].items():
         for row in rows:
             d = row["d"]
@@ -77,7 +70,7 @@ def main():
             except Exception as e:      # 다음에 닿지 못하면 그날 값은 앞서 받아 둔 것을 쓰고, 앞뒤 날의 비교만 뺀다
                 off = f"{type(e).__name__}"
             o = out["tickers"].setdefault(code, {})[d] = {"was": mine[d], "naver": N[d][4], "daum": D[d][4] if d in D else row["daum"], "daumErr": off, "third": {}}
-            for f in (toss, paxnet, hankyung, krx, yahoo):
+            for f in (stockanalysis, toss, krx, yahoo):
                 try:
                     g = f(code, a, b)
                     both = [x for x in days if x in g and x != d]
