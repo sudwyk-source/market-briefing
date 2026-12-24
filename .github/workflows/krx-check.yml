@@ -29,7 +29,7 @@ jobs:
       - run: python pullback/krx_source.py      # 보완본 38건을 다른 출처와 견준다
         if: github.event_name == 'workflow_dispatch'
       - run: python pullback/krx_odd.py         # 종가가 고가와 저가 밖인 봉을 두 출처에서 받는다
-        if: github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'workflow_dispatch' || contains(toJSON(github.event.commits), 'krx_odd') || contains(toJSON(github.event.head_commit), '거래량 전수 확인')
       - run: python pullback/krx_third.py       # 두 출처의 거래량이 다른 날을 제3출처에서 본다
       - name: 커밋
         run: |
