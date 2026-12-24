@@ -6,12 +6,14 @@
 // node pullback/run.js --start 금액      시작 금액(원). 기본 100
 // node pullback/run.js --json 폴더       화면에 넣을 자료를 묶음마다 한 파일로 쓴다
 // node pullback/run.js --filled          국내 누락일 보완본(data/history/filled/)으로 2016-2022 를 본다
-// node pullback/run.js --confirm         확인 기간 2023-2026. 규칙을 확정한 뒤 한 번만 쓴다
+// node pullback/run.js --confirm         확인 기간 2023-2026. 사용자가 승인한 뒤 한 번만 쓴다. 조건은 gate.js 에 있고 다른 선택 사항과 함께 쓸 수 없다
 //
 // 전략 파일은 (ctx) => [{ name, run(list) }] 를 내보낸다. run 은 simulate 와 같은 모양을 돌려준다.
-const fs = require('fs'), path = require('path'), { read, fx: rates, ids, calendar, filled, confirmGap, Engine: E, Account: A } = require('./load.js');
+const fs = require('fs'), path = require('path'), { read, fx: rates, ids, calendar, filled, confirmed, gate, Engine: E, Account: A } = require('./load.js');
 const arg = process.argv, O = arg.includes('--confirm') ? { from: '2023-01-01', to: '2026-12-31' } : { from: '2016-01-01', to: '2022-12-31' };
-if (arg.includes('--confirm') && confirmGap()) { console.error(confirmGap()); process.exit(1); }      // 준비가 덜 됐는데 한 번뿐인 확인을 쓰지 않게 막는다
+// 확인 기간은 gate.js 의 조건을 모두 채웠을 때 한 번만 돈다. 시작한 순간을 기록하고, 끝까지 가지 못하면 실패로 남겨 다시 돌지 않게 한다
+const sure = arg.includes('--confirm') ? gate.begin(undefined, { args: arg.slice(2).filter(x => x !== '--confirm') }) : null; let over = false;
+if (sure?.why) { console.error(sure.why); process.exit(1); } if (sure) process.on('exit', code => sure.end(over && !code ? 'done' : 'failed', over ? null : '끝까지 돌지 못함'));
 const word = k => arg.includes(k) ? arg[arg.indexOf(k) + 1] : null;
 if (word('--start')) O.start = +word('--start').replace(/,/g, '');
 if (word('--min')) {
@@ -19,7 +21,7 @@ if (word('--min')) {
   O.min = E.checkMin({ type: krw ? 'krw' : 'pct', value: parseFloat(w) });
   if (krw && O.min.value && !O.start) throw new Error('고정금액은 --start 로 시작 금액을 함께 넣어야 합니다');
 }
-const files = ids.map(arg.includes('--filled') ? filled : read), all = files.map(A.prep), fx = rates(), by = id => all.find(t => t.id === id), R = E.DEFAULTS;
+const files = ids.map(sure ? confirmed : arg.includes('--filled') ? filled : read), all = files.map(A.prep), fx = rates(), by = id => all.find(t => t.id === id), R = E.DEFAULTS;
 const sets = {
   '관심 종목 (레버리지 제외)': all.filter(t => t.sector !== '레버리지' && t.id !== 'SPY'),
   '지수 ETF (SPY · QQQ · SOXX)': ['SPY', 'QQQ', 'SOXX'].map(by),
@@ -103,3 +105,4 @@ function write(name, rows, high) {
 }
 const g = legacy(sets['관심 종목 (레버리지 제외)']);
 console.log(`\nC 기존 체결(환율 · 배당 제외, 종목별 배정): 누적 ${f(g.total)}%, 연평균 ${f(g.cagr)}%, MDD ${f(g.mdd)}%, 매매 ${g.n}, 승률 ${f(g.win)}%`);
+over = true;

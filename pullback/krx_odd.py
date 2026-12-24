@@ -6,6 +6,7 @@
 days = 찾은 날의 봉과 앞뒤 5거래일의 봉(near, 가격 조정 기준이 같은지 본다), 다른 창구의 값(more)
 rest = 그 밖에 원본의 가격이 두 출처와 다른 날, apart = 두 출처의 가격이 서로 다른 날. 둘 다 고치지 않고 적어만 둔다
 blind = 거래량이나 가격을 두 출처와 견주지 못한 날과 까닭. 조사에서 빠진 날이 없다는 것을 보이려고 적는다
+lost = 원본에 봉이 없거나 거래량이 0 인 날의 두 출처 봉
 vol = 거래량을 견준 것(mine 은 원본이 네이버와 2% 넘게 다른 날), past = 전에 받은 값
 """
 import datetime as dt, json, os, sys, time
@@ -22,8 +23,8 @@ def odd(t):
 
 
 def near(t, d):
-    i = t["d"].index(d)
-    return [x for x in t["d"][max(0, i - NEAR):i + NEAR + 1] if x != d]
+    """앞뒤 5거래일. d 의 봉이 원본에 없어도 앞과 뒤를 준다"""
+    return [x for x in t["d"] if x < d][-NEAR:] + [x for x in t["d"] if x > d][:NEAR]
 
 
 LIMIT = .02
@@ -61,7 +62,7 @@ def blind(t, A, B, frm=FROM, halt=()):
 def main():
     at = os.path.join(DIR, "KRXODD.json")
     old = json.load(open(at, encoding="utf-8")) if os.path.exists(at) else None
-    out = {"at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), "cols": ["o", "h", "l", "c", "v"], "days": {}, "rest": {}, "apart": {}, "vol": {}, "blind": {}, "err": {}}
+    out = {"at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), "cols": ["o", "h", "l", "c", "v"], "days": {}, "rest": {}, "apart": {}, "vol": {}, "blind": {}, "lost": {}, "err": {}}
     S.A, S.TO, year = FROM, "9999-12-31", dt.date.today().year
 
     def every(code):
@@ -93,6 +94,7 @@ def main():
         out["apart"][code] = {"before": sum(d < cut for d in apart), "split": cut, "days": [[d, T[d][:4], A[d][:4], B[d][:4]] for d in apart if d >= cut]}
         with open(os.path.join(DIR, "GAPS.json"), encoding="utf-8") as f:
             out["blind"][code] = blind(t, A, B, halt=json.load(f).get("halt", {}).get(code, ()))
+        out["lost"][code] = {d: {"naver": A.get(d), "daum": B.get(d), "near": {x: {"naver": A.get(x), "daum": B.get(x)} for x in near(t, d)}} for k in ("원본에 봉이 없음", "원본의 거래량이 0") for d in out["blind"][code].get(k, ())}
         off = [d for d in both if d >= cut and A[d][4] != B[d][4]]
         out["vol"][code] = {"both": sum(d >= cut for d in both), "from": cut, "off": len(off), "less": sum(B[d][4] < A[d][4] for d in off), "first": off[:3], "last": off[-1:], "since": sum(d >= off[0] for d in both) if off else 0,
                             "mine": [[d, T[d][4], A[d][4], B[d][4]] for d in both if d >= cut and A[d][4] and wide(T[d][4], A[d][4])]}
