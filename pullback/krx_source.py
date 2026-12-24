@@ -77,6 +77,7 @@ def main():
             except Exception as e:
                 o[code] = {"err": f"{type(e).__name__} {str(e)[:160]}"}
             print(f.__name__, code, {k: v if k != "days" else sum(x is not None for x in v.values()) for k, v in o[code].items()})
+    out["done"] = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")      # 다 받은 때
     with open(os.path.join(DIR, "KRXSOURCE.json"), "w", encoding="utf-8") as f:
         json.dump(out, f, separators=(",", ":"), ensure_ascii=False)
 

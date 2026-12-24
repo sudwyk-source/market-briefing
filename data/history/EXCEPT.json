@@ -1,0 +1,28 @@
+{
+ "note": "최종 검증의 자료에서 근거를 따로 확인해야 하는 예외. early 는 상장일보다 앞선 시세, halt 는 오래 멈춘 거래다. 사용자가 원문을 보고 확인한 뒤에만 by 와 on 을 적어 early 와 halt 에 넣는다. ask 는 확인을 기다리는 후보이고 gate.js 는 읽지 않는다. 모양은 gate.js 의 odder 위에 적어 두었다",
+ "early": {},
+ "halt": {},
+ "ask": {
+  "early": {
+   "OKLO": {
+    "from": "2021-07-08",
+    "since": "2024-05-10",
+    "src": "https://www.businesswire.com/news/home/20240510464172/en",
+    "why": "상장 전 시세는 합병한 스팩 AltC Acquisition Corp.의 것. 2024-05-09 합병, 2024-05-10 OKLO로 거래 시작"
+   },
+   "ASTS": {
+    "from": "2019-11-01",
+    "since": "2021-04-07",
+    "src": "https://www.sec.gov/Archives/edgar/data/1780312/000149315221008574/form8-k.htm",
+    "why": "상장 전 시세는 합병한 스팩 New Providence Acquisition Corp.의 것. 2021-04-06 합병, 2021-04-07 ASTS로 거래 시작"
+   },
+   "RKLB": {
+    "from": "2020-11-24",
+    "since": "2021-08-25",
+    "src": "https://www.sec.gov/Archives/edgar/data/1819994/000119312521252860/d169370dex991.htm",
+    "why": "상장 전 시세는 합병한 스팩 Vector Acquisition Corporation의 것. 2021-08-25 합병하고 RKLB로 거래 시작"
+   }
+  },
+  "halt": {}
+ }
+}

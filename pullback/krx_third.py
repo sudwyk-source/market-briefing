@@ -126,6 +126,7 @@ def main():
                 except Exception as e:
                     o["third"][f.__name__] = {"note": f.__doc__, "err": f"{type(e).__name__} {str(e)[:260]}"}
                 print(code, d, f.__name__, json.dumps({k: v for k, v in o["third"][f.__name__].items() if k != "raw"}, ensure_ascii=False)[:900])
+    out["done"] = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")      # 다 받은 때
     with open(os.path.join(DIR, "KRXTHIRD.json"), "w", encoding="utf-8") as f:
         json.dump(out, f, separators=(",", ":"), ensure_ascii=False)
 

@@ -104,6 +104,7 @@ def main():
         past, cut = old.get("past") or [], lambda q: {c: {d: [x["naver"], x["daum"]] for d, x in v.items()} for c, v in q["days"].items()}
         last = {"at": old["at"], "days": cut(old)}
         out["past"] = past + ([last] if not past or past[-1]["days"] != last["days"] else [])
+    out["done"] = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")      # 다 받은 때. at 은 받기 시작한 때다
     with open(at, "w", encoding="utf-8") as f:
         json.dump(out, f, separators=(",", ":"), ensure_ascii=False)
 

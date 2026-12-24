@@ -258,6 +258,7 @@ def main():
         index["failed"]["USDKRW"] = f"{type(e).__name__} {str(e)[:120]}"
         print(f"FAIL USDKRW {index['failed']['USDKRW']}", file=sys.stderr)
 
+    index["done"] = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")      # 다 받은 때. generated 는 받기 시작한 때다
     write(os.path.join(OUT, "index.json"), index)
     print(f"\n{len(index['tickers'])}종목, 실패 {list(index['failed'])}")
     return 1 if index["failed"] else 0
