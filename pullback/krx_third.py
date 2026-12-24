@@ -64,20 +64,25 @@ def yahoo(code, a, b):
 def main():
     out = {"at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), "cols": ["v", "c"], "tickers": {}}
     for code, rows in J("filled", "ODD.json")["volBad"].items():
-        for d in [x["d"] for x in rows]:
+        for row in rows:
+            d = row["d"]
             t = J(code + ".json")
             i = t["d"].index(d)
             days = t["d"][max(0, i - SIDE):i + SIDE + 1]
             a, b, mine = days[0], days[-1], dict(zip(t["d"], t["v"]))
             S.A, S.TO = a, b
-            N, D = naver(code, a, b), S.daum(code)
-            o = out["tickers"].setdefault(code, {})[d] = {"was": mine[d], "naver": N[d][4], "daum": D[d][4], "third": {}}
+            N, D, off = naver(code, a, b), {}, None
+            try:
+                D = S.daum(code)
+            except Exception as e:      # 다음에 닿지 못하면 그날 값은 앞서 받아 둔 것을 쓰고, 앞뒤 날의 비교만 뺀다
+                off = f"{type(e).__name__}"
+            o = out["tickers"].setdefault(code, {})[d] = {"was": mine[d], "naver": N[d][4], "daum": D[d][4] if d in D else row["daum"], "daumErr": off, "third": {}}
             for f in (toss, paxnet, hankyung, krx, yahoo):
                 try:
                     g = f(code, a, b)
                     both = [x for x in days if x in g and x != d]
-                    near = lambda q: sum(abs(g[x][0] / q(x) - 1) <= .001 for x in both if q(x))
-                    o["third"][f.__name__] = {"note": f.__doc__, "that": g.get(d), "both": len(both), "original": near(lambda x: mine[x]), "naver": near(lambda x: N[x][4]), "daum": near(lambda x: D[x][4]), "days": {x: g[x] for x in both if abs(days.index(x) - days.index(d)) <= 5}}
+                    near = lambda q: sum(bool(q(x)) and abs(g[x][0] / q(x) - 1) <= .001 for x in both)
+                    o["third"][f.__name__] = {"note": f.__doc__, "that": g.get(d), "both": len(both), "original": near(lambda x: mine[x]), "naver": near(lambda x: x in N and N[x][4]), "daum": near(lambda x: x in D and D[x][4]), "days": {x: g[x] for x in both if abs(days.index(x) - days.index(d)) <= 5}}
                 except Exception as e:
                     o["third"][f.__name__] = {"note": f.__doc__, "err": f"{type(e).__name__} {str(e)[:260]}"}
                 print(code, d, f.__name__, json.dumps(o["third"][f.__name__], ensure_ascii=False)[:700])
