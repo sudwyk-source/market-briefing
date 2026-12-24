@@ -24,6 +24,6 @@ for t, c in ((a, ["000660", "222222"]), (h + '"000660","가","1","-"\\n', ["0006
     try: read(t.encode("cp949"), c)
     except ValueError: continue
     raise AssertionError(t)
-print("ok")`; assert.strictEqual(execFileSync('python3', ['-c', py], { encoding: 'utf8' }).trim(), 'ok');
+print("ok")`; assert.strictEqual(execFileSync(process.platform === 'win32' ? 'py' : 'python3', ['-c', py], { encoding: 'utf8' }).trim(), 'ok');
 });
 console.log(`거래량 독립 검증 시험 ${n}개 모두 통과`);
