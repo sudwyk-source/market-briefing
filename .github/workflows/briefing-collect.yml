@@ -55,17 +55,32 @@ jobs:
 
       - name: 회차 결정
         id: s
+        env:
+          INPUT_SESSION: ${{ github.event.inputs.session }}
+          CRON: ${{ github.event.schedule }}
         run: |
-          if [ -n "${{ github.event.inputs.session }}" ]; then
-            echo "session=${{ github.event.inputs.session }}" >> $GITHUB_OUTPUT
-          else
-            case "$(date -u +%H)" in
-              20|21) echo "session=0530" >> $GITHUB_OUTPUT ;;
-              12|13) echo "session=22"   >> $GITHUB_OUTPUT ;;
-              *)     echo "session=22"   >> $GITHUB_OUTPUT ;;
+          # 예약 실행은 몇 시간씩 늦게 돈다. 지금 시각이 아니라 '어느 예약이
+          # 깨웠는가'로 회차와 날짜를 정한다. 안 그러면 늦게 돈 마감 회차가 22로 찍힌다.
+          if [ -n "$CRON" ]; then
+            read -r MIN HOUR _ <<< "$CRON"
+            case "$HOUR" in
+              20|21) SESSION=0530 ;;
+              12|13) SESSION=22 ;;
+              *) echo "회차를 모르는 cron: $CRON" >&2; exit 1 ;;
             esac
+            # 그 예약의 가장 최근 예정 시각 (지연 24시간 미만이면 정확하다)
+            NOW=$(date -u +%s)
+            AT=$(date -u -d "$(date -u -d "@$NOW" +%F) $HOUR:$MIN" +%s)
+            if [ "$AT" -gt "$NOW" ]; then AT=$((AT - 86400)); fi
+          else
+            SESSION="$INPUT_SESSION"
+            AT=$(date -u +%s)
+            # 22 회차를 새벽(05:30 KST 전)에 손으로 돌리면 전날 회차다
+            if [ "$SESSION" = "22" ]; then AT=$((AT - 19800)); fi
           fi
-          echo "date=$(TZ=Asia/Seoul date +%Y%m%d)" >> $GITHUB_OUTPUT
+          echo "session=$SESSION" >> "$GITHUB_OUTPUT"
+          echo "day=$(TZ=Asia/Seoul date -d "@$AT" +%F)" >> "$GITHUB_OUTPUT"
+          echo "date=$(TZ=Asia/Seoul date -d "@$AT" +%Y%m%d)" >> "$GITHUB_OUTPUT"
 
       - name: 수집
         continue-on-error: true      # 일부 소스 실패해도 번들은 남긴다
@@ -79,6 +94,7 @@ jobs:
           rm -f bundles/images/*       # 회차마다 새로 받는다
           python collect.py \
             --session "${{ steps.s.outputs.session }}" \
+            --date "${{ steps.s.outputs.day }}" \
             --out "bundles/${{ steps.s.outputs.date }}_${{ steps.s.outputs.session }}.md" \
             --images bundles/images
           cp "bundles/${{ steps.s.outputs.date }}_${{ steps.s.outputs.session }}.md" bundles/latest.md

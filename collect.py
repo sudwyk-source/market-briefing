@@ -153,9 +153,39 @@ def market_open(d: date):
     return True, ""
 
 
+def prev_trading_day(d: date) -> date:
+    """d 바로 앞의 미국 거래일."""
+    d -= timedelta(days=1)
+    while not market_open(d)[0]:
+        d -= timedelta(days=1)
+    return d
+
+
 # 회차는 06:10과 22:05이 번갈아 온다. 다음 회차가 언제인지 알아야
 # '이번이 휴장 중 마지막 회차인가'를 판단할 수 있다.
+BRIEF_AT = {"0530": (6, 10), "22": (22, 5)}
 NEXT_BRIEF = {"0530": ("same", 22, 5), "22": ("next", 6, 10)}
+
+
+def session_day(session: str, now: datetime) -> date:
+    """--date 를 안 받았을 때, 이 실행이 속한 회차의 KST 날짜.
+
+    22 회차가 자정을 넘겨 새벽에 돌면 전날 회차다.
+    """
+    d = now.date()
+    if session == "22" and (now.hour, now.minute) < SESSION_WINDOW["22"][1:]:
+        d -= timedelta(days=1)
+    return d
+
+
+def brief_moment(session: str, day: date) -> datetime:
+    """회차의 예정 시각. 거래일·휴장 판단은 실제 실행 시각이 아니라 이걸로 한다.
+
+    깃허브 예약 작업은 몇 시간씩 늦게 돈다. 실행 시각으로 판단하면
+    늦게 돈 마감 회차가 다음 거래일 것으로 둔갑한다.
+    """
+    h, m = BRIEF_AT[session]
+    return datetime(day.year, day.month, day.day, h, m, tzinfo=KST)
 
 
 def next_brief_moment(session: str, now: datetime) -> datetime:
@@ -165,7 +195,7 @@ def next_brief_moment(session: str, now: datetime) -> datetime:
 
 
 def should_brief(session: str, now: datetime):
-    """(브리핑할까, 휴장 사유, 밀린 것을 전달하는 회차인가)
+    """(브리핑할까, 휴장 사유, 밀린 것을 전달하는 회차인가). now 는 brief_moment().
 
     휴장 중이라도 **다음 회차에 장이 열리면 이번 회차는 보낸다.** 그 자리가
     연휴·주말 동안 쌓인 것을 받는 자리이기 때문이다.
@@ -198,16 +228,14 @@ def save_coverage(d):
 
 # ─────────────────────────── 유틸 ───────────────────────────
 
-def window(session: str, now: datetime = None):
+def window(session: str, now: datetime = None, sess_day: date = None):
     """(기본구간 시작, 확장구간 시작, 지금) — 전부 KST aware datetime"""
     now = now or datetime.now(KST)
     day, h, m = SESSION_WINDOW[session]
+    d = sess_day or session_day(session, now)
     if day == "prev":
-        start = (now - timedelta(days=1)).replace(hour=h, minute=m, second=0, microsecond=0)
-    else:
-        start = now.replace(hour=h, minute=m, second=0, microsecond=0)
-        if start > now:
-            start -= timedelta(days=1)
+        d -= timedelta(days=1)
+    start = datetime(d.year, d.month, d.day, h, m, tzinfo=KST)
     ext = start - timedelta(hours=LOOKBACK_HOURS)
 
     # 휴장으로 회차를 건너뛴 만큼 구간을 뒤로 넓힌다.
@@ -761,18 +789,31 @@ def watchlist():
 
 
 def quote_yahoo(sym):
-    """(종가, 등락%) — 야후 차트 API. 실패하면 None."""
+    """(종가, 등락%) — 야후 차트 API. 실패하면 예외.
+
+    전일 종가는 일봉 배열에서 직접 찾는다. meta.chartPreviousClose 는
+    '전일'이 아니라 조회 구간(range) 직전의 종가라, range=5d 로 받으면
+    5거래일 등락률이 하루 등락률로 둔갑한다.
+    """
     url = ("https://query1.finance.yahoo.com/v8/finance/chart/"
            f"{sym}?range=5d&interval=1d")
     r = get(url, timeout=20)
     if r.status_code != 200:
         raise RuntimeError(f"HTTP {r.status_code}")
-    meta = r.json()["chart"]["result"][0]["meta"]
-    last = meta.get("regularMarketPrice")
-    prev = meta.get("chartPreviousClose") or meta.get("previousClose")
-    if last is None or not prev:
+    res = r.json()["chart"]["result"][0]
+    meta = res["meta"]
+    last, last_ts = meta.get("regularMarketPrice"), meta.get("regularMarketTime")
+    if last is None or not last_ts:
         raise RuntimeError("no price in meta")
-    return round(float(last), 4), round((float(last) - float(prev)) / float(prev) * 100, 2)
+    et_day = lambda ts: datetime.fromtimestamp(ts, tz=ET).date()
+    closes = res["indicators"]["quote"][0]["close"]
+    by_day = {et_day(ts): c for ts, c in zip(res["timestamp"], closes)}
+    # 바로 앞 거래일 봉이 없거나 비었으면 그 전날로 건너뛰지 않는다. 이틀치가 하루치로 둔갑한다.
+    prev = by_day.get(prev_trading_day(et_day(last_ts)))
+    if not prev:
+        raise RuntimeError("no previous close")
+    prev = float(prev)
+    return round(float(last), 4), round((float(last) - prev) / prev * 100, 2)
 
 
 def quote_stooq(sym):
@@ -929,8 +970,11 @@ def fetch_finviz_map():
 
 # ─────────────────────────── 번들 ───────────────────────────
 
-def build(session, out_path, want_transcript=True, img_dir=None):
-    base, ext, now = window(session)
+def build(session, out_path, want_transcript=True, img_dir=None, sess_day=None):
+    now = datetime.now(KST)
+    sess_day = sess_day or session_day(session, now)
+    base, ext, now = window(session, now, sess_day)
+    planned = brief_moment(session, sess_day)
     checks, lines = [], []
     img_dir = Path(img_dir) if img_dir else Path(out_path).parent / "images"
     images = []
@@ -940,9 +984,9 @@ def build(session, out_path, want_transcript=True, img_dir=None):
     tr_miss = 0                    # 연속 자막 실패 횟수
     tr_dead = False                # 차단이 확인되면 이번 회차는 자막 시도를 접는다
 
-    sess_date = us_session_date(now)
+    sess_date = us_session_date(planned)
     is_open, closed_why = market_open(sess_date)
-    brief, _why, catchup = should_brief(session, now)
+    brief, _why, catchup = should_brief(session, planned)
     span_h = round((now - base).total_seconds() / 3600, 1)
 
     lines.append(f"# 브리핑 수집 번들 — {session}시 회차")
@@ -1311,11 +1355,14 @@ def build(session, out_path, want_transcript=True, img_dir=None):
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--session", required=True, choices=["0530", "22"])
+    ap.add_argument("--date", default=None, type=date.fromisoformat,
+                    help="회차의 KST 날짜 YYYY-MM-DD (기본: 지금 시각으로 추정)")
     ap.add_argument("--out", default=None)
     ap.add_argument("--no-transcript", action="store_true")
     ap.add_argument("--images", default=None,
                     help="섹터 맵 이미지를 저장할 디렉터리(기본: 번들 파일 옆 images/)")
     a = ap.parse_args()
-    out = a.out or f"bundle_{datetime.now(KST):%Y%m%d}_{a.session}.md"
+    day = a.date or session_day(a.session, datetime.now(KST))
+    out = a.out or f"bundle_{day:%Y%m%d}_{a.session}.md"
     sys.exit(build(a.session, out, want_transcript=not a.no_transcript,
-                   img_dir=a.images))
+                   img_dir=a.images, sess_day=day))
