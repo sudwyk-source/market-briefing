@@ -1,7 +1,7 @@
 # 브리핑 수집 번들 — 22시 회차
-생성: 2026-12-30 10:36 KST
+생성: 2026-12-30 10:41 KST
 미국 거래일: 2026-12-29 (개장)
-기본 구간: 12-30 05:30 ~ 12-30 10:36  (5.1시간)
+기본 구간: 12-30 05:30 ~ 12-30 10:41  (5.2시간)
 확장 구간: 12-29 11:30 ~ 12-30 05:30 (직전 회차 보충용)
 
 
@@ -1424,7 +1424,7 @@ https://naver.me/xm0AJmDZ
 
 
 ### umbrellaresearch — 국내외 혼합, AWAKE 시장 한눈에 보기
-구간 내 4건 / 확장 구간 10건 (페이지에서 파싱한 총 게시물 20건)
+구간 내 5건 / 확장 구간 10건 (페이지에서 파싱한 총 게시물 20건)
 
 **[12-30 07:48]**
 https://www.instagram.com/p/DhguaXikU-j/?img_index=2&lqvp=MmIxZTJ2Zm1xdWM3
@@ -1603,6 +1603,25 @@ https://bit.ly/4jiMDsi
 평균 -1.99%
  | DB하이텍 -1.99%
 ※ 네이버프리미엄 '옆집부자형' by Umbrella Research
+
+**[12-30 10:39]**
+2026.12.30 09:50:17
+기업명: 노타(시가총액: 4,867억) A486990
+보고서명: 단일판매ㆍ공급계약체결
+계약상대 : 삼성전자 주식회사 
+계약내용 : AI 소프트웨어 개발 공급 
+공급지역 : 국내 
+계약금액 : 
+계약시작 : 2027-01-01
+계약종료 : 2027-12-31
+계약기간 : 1년 
+매출대비 : -%
+공시링크: 
+https://dart.fss.or.kr/dsaf001/main.do?rcpNo=20261230900100
+최근계약 : 
+https://www.awakeplus.co.kr/board/contract/486990
+종목공시 : 
+https://www.awakeplus.co.kr/disclosure/486990
 
 
 <확장 구간 — 직전 회차에서 빠졌을 수 있음>
@@ -2638,7 +2657,7 @@ https://youtu.be/j6VGwrzFS4o
   "미국거래일": "2026-12-29",
   "사유": "정상 거래일",
   "브리핑": true,
-  "구간시간": 5.1
+  "구간시간": 5.2
  },
  {
   "source": "tg/bornlupin",
@@ -2677,7 +2696,7 @@ https://youtu.be/j6VGwrzFS4o
  {
   "source": "tg/umbrellaresearch",
   "status": "ok",
-  "in_window": 4,
+  "in_window": 5,
   "in_lookback": 10,
   "parsed": 20
  },
